@@ -58,11 +58,22 @@
     "libnoise",
     "cgal",
     "opencv4",
-    "opencascade",
-    "wxwidgets",
+    {
+      "name": "opencascade",
+      "features": [
+        "freetype"
+      ]
+    },
+    {
+      "name": "wxwidgets",
+      "features": [
+        "webview"
+      ]
+    },
     "libdatachannel",
     "slvs",
     "assimp",
-    "wxinspector"
+    "wxinspector",
+    "ffmpeg"
   ]
 }

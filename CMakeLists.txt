@@ -1153,25 +1153,39 @@ function(orcaslicer_copy_dlls target config postfix output_dlls)
             "Rebuild the dependencies (build_release_vs2022.bat deps) with the same "
             "SLIC3R_CAD setting as this project.")
     endif ()
+    # FFmpeg sonames carry the major version (avformat-61 in 7.x, -63 in 9.x), so resolve
+    # them from the prefix instead of pinning names. CMAKE_PREFIX_PATH is a list: a plain
+    # "${CMAKE_PREFIX_PATH}/bin/..." would concatenate every prefix into one bogus path.
+    set(_ffmpeg_dlls "")
+    foreach (_lib avformat avcodec avutil swresample swscale)
+        set(_ffmpeg_dll "")
+        foreach (_prefix IN LISTS CMAKE_PREFIX_PATH)
+            if (NOT _ffmpeg_dll)
+                file(GLOB _ffmpeg_matches "${_prefix}/bin/${_lib}-*.dll")
+                if (_ffmpeg_matches)
+                    list(GET _ffmpeg_matches 0 _ffmpeg_dll)
+                endif ()
+            endif ()
+        endforeach ()
+        if (NOT _ffmpeg_dll)
+            message(FATAL_ERROR "FFmpeg runtime ${_lib}-*.dll not found under any CMAKE_PREFIX_PATH entry: ${CMAKE_PREFIX_PATH}")
+        endif ()
+        list(APPEND _ffmpeg_dlls "${_ffmpeg_dll}")
+    endforeach ()
+
     file(COPY ${_occt_dlls}
-            ${CMAKE_PREFIX_PATH}/bin/avformat-61.dll
-            ${CMAKE_PREFIX_PATH}/bin/avcodec-61.dll
-            ${CMAKE_PREFIX_PATH}/bin/swresample-5.dll
-            ${CMAKE_PREFIX_PATH}/bin/swscale-8.dll
-            ${CMAKE_PREFIX_PATH}/bin/avutil-59.dll
+            ${_ffmpeg_dlls}
          DESTINATION ${_out_dir})
 
     set(_dll_list
         ${_out_dir}/libgmp-10.dll
         ${_out_dir}/libmpfr-4.dll
         ${_out_dir}/WebView2Loader.dll
-
-        ${_out_dir}/avformat-61.dll
-        ${_out_dir}/avcodec-61.dll
-        ${_out_dir}/swresample-5.dll
-        ${_out_dir}/swscale-8.dll
-        ${_out_dir}/avutil-59.dll
     )
+    foreach (_dll IN LISTS _ffmpeg_dlls)
+        get_filename_component(_dll_name "${_dll}" NAME)
+        list(APPEND _dll_list "${_out_dir}/${_dll_name}")
+    endforeach ()
     list(APPEND _dll_list ${_occt_staged})
     set(${output_dlls} ${_dll_list} PARENT_SCOPE)
 

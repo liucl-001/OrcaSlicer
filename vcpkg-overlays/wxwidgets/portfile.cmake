@@ -47,8 +47,11 @@ vcpkg_cmake_configure(
         -DwxUSE_OPENGL=ON
         -DwxUSE_GLCANVAS_EGL=ON
         -DwxUSE_WEBREQUEST=ON
-        -DwxUSE_WEBVIEW=OFF
-        -DwxUSE_WEBVIEW_EDGE=OFF
+        # OrcaSlicer 2.5 renders its WebView panels through wxWebView, so the
+        # library must be built with it. Windows uses the Edge (WebView2) backend;
+        # the legacy IE backend stays off.
+        -DwxUSE_WEBVIEW=ON
+        -DwxUSE_WEBVIEW_EDGE=ON
         -DwxUSE_WEBVIEW_IE=OFF
         -DwxUSE_REGEX=sys
         -DwxUSE_LIBSDL=OFF

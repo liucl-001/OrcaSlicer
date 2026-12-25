@@ -15,5 +15,16 @@
       "name": "vcpkg-cmake",
       "host": true
     }
-  ]
+  ],
+  "features": {
+    "webview": {
+      "description": "Build wxWebView; on Windows through the Edge (WebView2) backend, which OrcaSlicer's panels require",
+      "dependencies": [
+        {
+          "name": "webview2",
+          "platform": "windows"
+        }
+      ]
+    }
+  }
 }

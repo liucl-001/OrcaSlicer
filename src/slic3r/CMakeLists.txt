@@ -1034,18 +1034,21 @@ if (APPLE)
     target_link_libraries(libslic3r_gui ${LIBAVFORMAT_LIBRARY} ${LIBAVCODEC_LIBRARY} ${LIBSWSCALE_LIBRARY} ${LIBAVUTIL_LIBRARY})
     target_include_directories(libslic3r_gui SYSTEM PRIVATE ${CMAKE_PREFIX_PATH}/include)
 elseif (WIN32)
-    # Prebuilt shared FFmpeg from the deps install. Windows has no pkg-config,
-    # so resolve the import libraries out of the deps prefix directly; the DLLs
-    # are copied next to the executable by the top level CMakeLists.
-    find_library(LIBAVFORMAT_LIBRARY NAMES avformat PATHS ${CMAKE_PREFIX_PATH}/lib NO_DEFAULT_PATH)
-    find_library(LIBAVCODEC_LIBRARY NAMES avcodec PATHS ${CMAKE_PREFIX_PATH}/lib NO_DEFAULT_PATH)
-    find_library(LIBSWSCALE_LIBRARY NAMES swscale PATHS ${CMAKE_PREFIX_PATH}/lib NO_DEFAULT_PATH)
-    find_library(LIBAVUTIL_LIBRARY NAMES avutil PATHS ${CMAKE_PREFIX_PATH}/lib NO_DEFAULT_PATH)
-    if (NOT LIBAVFORMAT_LIBRARY OR NOT LIBAVCODEC_LIBRARY OR NOT LIBSWSCALE_LIBRARY OR NOT LIBAVUTIL_LIBRARY)
-        message(FATAL_ERROR "FFmpeg (avformat/avcodec/swscale/avutil) not found under ${CMAKE_PREFIX_PATH}/lib. Rebuild the deps.")
+    # Prebuilt shared FFmpeg from the dependency prefix (deps install or vcpkg).
+    # Windows has no pkg-config, so resolve the import libraries directly; the
+    # default search path already walks every CMAKE_PREFIX_PATH entry, which is a
+    # list here (vcpkg install root + deps prefix), so do not append "/lib" to it.
+    find_library(LIBAVFORMAT_LIBRARY NAMES avformat)
+    find_library(LIBAVCODEC_LIBRARY NAMES avcodec)
+    find_library(LIBSWSCALE_LIBRARY NAMES swscale)
+    find_library(LIBAVUTIL_LIBRARY NAMES avutil)
+    find_path(LIBAV_INCLUDE_DIR NAMES libavformat/avformat.h)
+    if (NOT LIBAVFORMAT_LIBRARY OR NOT LIBAVCODEC_LIBRARY OR NOT LIBSWSCALE_LIBRARY OR NOT LIBAVUTIL_LIBRARY
+        OR NOT LIBAV_INCLUDE_DIR)
+        message(FATAL_ERROR "FFmpeg (avformat/avcodec/swscale/avutil) not found in the dependency prefixes. Rebuild the deps.")
     endif ()
     target_link_libraries(libslic3r_gui ${LIBAVFORMAT_LIBRARY} ${LIBAVCODEC_LIBRARY} ${LIBSWSCALE_LIBRARY} ${LIBAVUTIL_LIBRARY})
-    target_include_directories(libslic3r_gui SYSTEM PRIVATE ${CMAKE_PREFIX_PATH}/include)
+    target_include_directories(libslic3r_gui SYSTEM PRIVATE ${LIBAV_INCLUDE_DIR})
 else ()
     pkg_check_modules(LIBAV REQUIRED IMPORTED_TARGET
         libavformat

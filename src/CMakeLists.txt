@@ -94,8 +94,22 @@ if (SLIC3R_GUI)
     # wxInspector 1.0.0 installs its headers but accidentally declares the
     # INSTALL_INTERFACE include directory PRIVATE, so its imported target does
     # not expose them to consumers. Restore the package prefix include path until
-    # the upstream export is fixed.
-    get_filename_component(WXINSPECTOR_PREFIX "${wxInspector_DIR}/../../.." ABSOLUTE)
+    # the upstream export is fixed. The distance from the package config to the
+    # prefix differs between layouts (in-tree deps: lib/cmake/wxInspector,
+    # vcpkg: share/wxinspector), so walk up until include/wx/inspector is found
+    # instead of assuming a fixed depth.
+    set(_wxinspector_dir "${wxInspector_DIR}")
+    set(WXINSPECTOR_PREFIX "")
+    foreach (_wxinspector_level RANGE 1 3)
+        get_filename_component(_wxinspector_dir "${_wxinspector_dir}" DIRECTORY)
+        if (EXISTS "${_wxinspector_dir}/include/wx/inspector")
+            set(WXINSPECTOR_PREFIX "${_wxinspector_dir}")
+            break()
+        endif ()
+    endforeach ()
+    if (NOT WXINSPECTOR_PREFIX)
+        message(FATAL_ERROR "Cannot locate wxInspector headers relative to wxInspector_DIR=${wxInspector_DIR}")
+    endif ()
     target_include_directories(wxInspector::wxInspector INTERFACE "${WXINSPECTOR_PREFIX}/include")
 
     # wxInspector's exported interface names the release wxWidgets import
