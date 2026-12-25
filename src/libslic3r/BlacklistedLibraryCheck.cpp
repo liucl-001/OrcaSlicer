@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <boost/filesystem/path.hpp>
 #include <boost/nowide/convert.hpp>
+#include <boost/filesystem.hpp>
 #include <algorithm>
 #include <string>
 #include <vector>

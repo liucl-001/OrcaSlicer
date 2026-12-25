@@ -1,0 +1,19 @@
+{
+  "name": "wxwidgets",
+  "version": "3.3.2",
+  "description": "wxWidgets from SoftFever's Orca-deps-wxWidgets fork (branch v3.3.2), the tree OrcaSlicer's deps/wxWidgets/wxWidgets.cmake builds",
+  "homepage": "https://github.com/SoftFever/Orca-deps-wxWidgets",
+  "license": "wxWindows",
+  "dependencies": [
+    "zlib",
+    "libpng",
+    "libjpeg-turbo",
+    "expat",
+    "pcre2",
+    "libwebp",
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    }
+  ]
+}

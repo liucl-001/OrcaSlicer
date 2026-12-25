@@ -625,6 +625,13 @@ cmake_policy(SET CMP0011 NEW)
 # can't reach it; the default opts its Boost lookup into BoostConfig (CMP0167).
 set(CMAKE_POLICY_DEFAULT_CMP0167 NEW)
 find_package(CGAL 6.2 REQUIRED)
+if (SLIC3R_STATIC)
+    # vcpkg installs OpenCV 4.6.0 as a static build, and OpenCV's Windows config
+    # dispatcher only descends into x64/<runtime>/staticlib when the consumer
+    # announces a static build. Without this, find_package sets OpenCV_FOUND=FALSE
+    # even though the package is installed.
+    set(OpenCV_STATIC ON)
+endif ()
 find_package(OpenCV REQUIRED core)
 find_package(assimp REQUIRED)
 unset(CMAKE_POLICY_DEFAULT_CMP0167)
@@ -688,7 +695,13 @@ if (WIN32)
 endif()
 
 # Find the OCCT and related libraries
-set(OpenCASCADE_DIR "${CMAKE_PREFIX_PATH}/lib/cmake/occt")
+# deps/ installed OCCT into <prefix>/lib/cmake/occt; vcpkg uses the standard
+# <prefix>/lib/cmake/opencascade. Point OpenCASCADE_DIR at whichever exists.
+if (DEFINED VCPKG_INSTALLED_DIR AND EXISTS "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/lib/cmake/opencascade")
+    set(OpenCASCADE_DIR "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/lib/cmake/opencascade")
+else ()
+    set(OpenCASCADE_DIR "${CMAKE_PREFIX_PATH}/lib/cmake/occt")
+endif ()
 find_package(OpenCASCADE REQUIRED)
 target_include_directories(libslic3r SYSTEM PUBLIC ${OpenCASCADE_INCLUDE_DIR})
 

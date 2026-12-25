@@ -1,0 +1,31 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "orcaslicer",
+  "version-string": "2.4.3",
+  "description": "External dependencies consumed through vcpkg. The vendored tree under deps_src/ stays in-tree and is deliberately not managed here.",
+  "builtin-baseline": "a2aa069637ca2a45d789fb56560e51ffcf23b217",
+  "dependencies": [
+    "draco",
+    "boost",
+    "tbb",
+    "eigen3",
+    "zlib",
+    "libpng",
+    "libjpeg-turbo",
+    "freetype",
+    "expat",
+    "glew",
+    "glfw3",
+    "cereal",
+    "nlopt",
+    "blosc",
+    "curl",
+    "openssl",
+    "openvdb",
+    "libnoise",
+    "cgal",
+    "opencv4",
+    "opencascade",
+    "wxwidgets"
+  ]
+}

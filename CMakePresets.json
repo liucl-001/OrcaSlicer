@@ -1,0 +1,89 @@
+{
+    "version": 8,
+    "configurePresets": [
+        {
+            "name": "macos_base",
+            "displayName": "XCode build",
+            "hidden": true,
+            "description": "将编译器用于 XCode",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Darwin"
+            },
+            "generator": "Xcode",
+            "cacheVariables": {
+                "CMAKE_OSX_DEPLOYMENT_TARGET": "11.7",
+                "CMAKE_MACOSX_BUNDLE": "ON",
+                "ORCA_SDK_TAG": "master",
+                "CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED": "NO",
+                "CMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY": ""
+            }
+        },
+        {
+            "name": "macos_base_arm64",
+            "inherits": "macos_base",
+            "hidden": true,
+            "displayName": "XCode build arm64",
+            "cacheVariables": {
+                "CMAKE_OSX_ARCHITECTURES": "arm64"
+            }
+        },
+        {
+            "name": "macos_base_x8664",
+            "inherits": "macos_base",
+            "hidden": true,
+            "displayName": "XCode build x86_64",
+            "cacheVariables": {
+                "CMAKE_OSX_ARCHITECTURES": "x86_64"
+            }
+        },
+        {
+            "name": "msvc_base",
+            "hidden": true,
+            "condition": {
+                "type": "equals",
+                "rhs": "Windows",
+                "lhs": "${hostSystemName}"
+            },
+            "description": "Visual Studio 16 2019 (x64 体系结构)",
+            "generator": "Visual Studio 16 2019",
+            "toolset": "host=x64",
+            "cacheVariables": {
+                "ORCA_SDK_TAG": "master",
+                "CMAKE_OSX_ARCHITECTURES": "x86_64"
+            }
+        },
+        {
+            "name": "linux_base",
+            "hidden": true,
+            "displayName": "Linux build",
+            "description": "将编译器用于 Linux",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            },
+            "generator": "Unix Makefiles",
+            "cacheVariables": {
+                "SLIC3R_STATIC": "ON",
+                "CMAKE_OSX_ARCHITECTURES": "x86_64",
+                "SLIC3R_GTK": "3"
+            }
+        },
+        {
+            "name": "windows-vcpkg",
+            "inherits": "msvc_base",
+            "displayName": "Windows x64 + vcpkg (draco from vcpkg)",
+            "description": "需要先把 VCPKG_ROOT 指向 vcpkg 根目录。当前只把 draco 换成 vcpkg 提供，其余依赖仍由 deps/ 构建。",
+            "binaryDir": "${sourceDir}/build-vcpkg",
+            "cacheVariables": {
+                "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+                "VCPKG_TARGET_TRIPLET": "x64-windows",
+                "DEP_BUILD_DIR": "${sourceDir}/deps/build-vcpkg",
+                "CMAKE_PREFIX_PATH": "${sourceDir}/deps/build-vcpkg/OrcaSlicer_dep/usr/local;${binaryDir}/vcpkg_installed/x64-windows",
+                "ORCA_USE_VCPKG_DRACO": "ON"
+            }
+        }
+    ]
+}

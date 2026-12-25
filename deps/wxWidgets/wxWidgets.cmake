@@ -1,6 +1,6 @@
 set(_wx_toolkit "")
 set(_wx_debug_postfix "")
-set(_wx_shared -DwxBUILD_SHARED=OFF)
+set(_wx_shared -DwxBUILD_SHARED=ON)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(_gtk_ver 2)
 
@@ -16,7 +16,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 if (MSVC)
-    set(_wx_edge "-DwxUSE_WEBVIEW_EDGE=ON")
+    set(_wx_edge "-DwxUSE_WEBVIEW_EDGE=OFF")
 else ()
     set(_wx_edge "-DwxUSE_WEBVIEW_EDGE=OFF")
 endif ()
@@ -63,7 +63,7 @@ orcaslicer_add_cmake_project(
         -DwxUSE_OPENGL=ON
         -DwxUSE_GLCANVAS_EGL=ON
         -DwxUSE_WEBREQUEST=ON
-        -DwxUSE_WEBVIEW=ON
+        -DwxUSE_WEBVIEW=OFF
         ${_wx_edge}
         -DwxUSE_WEBVIEW_IE=OFF
         -DwxUSE_REGEX=builtin

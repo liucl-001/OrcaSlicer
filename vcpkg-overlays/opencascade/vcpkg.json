@@ -1,0 +1,14 @@
+{
+  "name": "opencascade",
+  "version": "7.6.0",
+  "description": "Open CASCADE Technology, pinned to the version OrcaSlicer ships",
+  "homepage": "https://github.com/Open-Cascade-SAS/OCCT",
+  "license": "LGPL-2.1",
+  "dependencies": [
+    "freetype",
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    }
+  ]
+}

@@ -162,6 +162,24 @@ if (NOT _is_multi AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
     message(STATUS "Forcing CMAKE_BUILD_TYPE to Release as it was not specified.")
 endif ()
+set(GHPROXY "" CACHE STRING "github proxy url")
+function(ExternalProject_Add)
+    set(args "")
+    if (GHPROXY AND NOT "${GHPROXY}" STREQUAL "")
+        set(_gh_proxy "${GHPROXY}")
+        if (NOT "${_gh_proxy}" MATCHES "/$")
+            set(_gh_proxy "${_gh_proxy}/")
+        endif()
+    endif()
+    foreach (arg ${ARGN})
+        if ("${arg}" MATCHES "github\\.com")
+            message(STATUS "GH_PROXY: ${_gh_proxy} to ${arg}")
+            set(arg "${_gh_proxy}${arg}")
+        endif()
+        list(APPEND args "${arg}")
+    endforeach ()
+    _ExternalProject_Add(${args})
+endfunction()
 
 function(orcaslicer_add_cmake_project projectname)
     cmake_parse_arguments(P_ARGS "FORWARD_CONFIG" "INSTALL_DIR;BUILD_COMMAND;INSTALL_COMMAND;SOURCE_DIR" "CMAKE_ARGS" ${ARGN})
@@ -408,7 +426,15 @@ include(CGAL/CGAL.cmake)
 include(NLopt/NLopt.cmake)
 include(libnoise/libnoise.cmake)
 
-include(Draco/Draco.cmake)
+# Set ORCA_USE_VCPKG_DRACO=ON to consume draco from a vcpkg installation
+# (find_package(draco) in the top-level project) instead of building it here.
+option(ORCA_USE_VCPKG_DRACO "Take draco from vcpkg instead of building it in deps/" OFF)
+if (ORCA_USE_VCPKG_DRACO)
+    set(DRACO_PKG "")
+else ()
+    include(Draco/Draco.cmake)
+    set(DRACO_PKG dep_Draco)
+endif ()
 
 # I *think* 1.1 is used for *just* md5 hashing?
 # 3.1 has everything in the right place, but the md5 funcs used are deprecated
@@ -464,6 +490,7 @@ endif ()
 
 include(OCCT/OCCT.cmake)
 include(OpenCV/OpenCV.cmake)
+include(OpenPlugin/OpenPlugin.cmake)
 include(python3/python3.cmake)
 include(wxInspector/wxInspector.cmake)
 
@@ -474,7 +501,7 @@ set(_dep_list
     ${CURL_PKG}
     ${WXWIDGETS_PKG}
     dep_Cereal
-    dep_Draco
+    ${DRACO_PKG}
     dep_NLopt
     dep_OpenVDB
     ${SLVS_PKG}
@@ -487,6 +514,7 @@ set(_dep_list
     ${ZLIB_PKG}
     ${EXPAT_PKG}
     dep_libnoise
+    dep_OpenPlugins
     dep_python3
     dep_wxInspector
     dep_FFMPEG

@@ -1050,6 +1050,17 @@ if(SLIC3R_STATIC)
     set(USE_BLOSC TRUE)
 endif ()
 
+# When OpenVDB comes from vcpkg, that port ships OpenVDB's own FindOpenVDB module, which knows
+# about OpenEXR 3.x / Imath::Half. The bundled copy in cmake/modules predates that split and
+# hard-fails on the removed IlmBase::Half target, so let the port's module take priority.
+# Note: do NOT use OPENVDB_FIND_MODULE_PATH for this. That hook re-enters find_package(), and
+# under the vcpkg toolchain the nested call leaves CMAKE_MODULE_PATH pointing at the OpenVDB
+# module directory for every later subdirectory, which breaks include() of project modules.
+if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET
+   AND EXISTS "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/openvdb/FindOpenVDB.cmake")
+    list(INSERT CMAKE_MODULE_PATH 0 "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/openvdb")
+endif()
+
 find_package(OpenVDB 5.0 COMPONENTS openvdb)
 if(OpenVDB_FOUND)
     slic3r_remap_configs(IlmBase::Half RelWithDebInfo Release)

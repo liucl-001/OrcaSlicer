@@ -23,6 +23,13 @@ set(_clang_cl_flags "")
 if (MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL Clang)
     set(_clang_cl_flags "-DOPENCV_EXTRA_CXX_FLAGS=-fno-delayed-template-parsing")
 endif ()
+if (GHPROXY AND NOT "${GHPROXY}" STREQUAL "")
+    set(_gh_proxy "${GHPROXY}")
+    if (NOT "${_gh_proxy}" MATCHES "/$")
+        set(_gh_proxy "${_gh_proxy}/")
+    endif()
+    set(OPENCV_IPPICV_URL "-DOPENCV_IPPICV_URL=${_gh_proxy}https://raw.githubusercontent.com/opencv/opencv_3rdparty/a56b6ac6f030c312b2dce17430eef13aed9af274/ippicv/")
+endif()
 
 orcaslicer_add_cmake_project(OpenCV
     ${_options}
@@ -102,5 +109,6 @@ orcaslicer_add_cmake_project(OpenCV
        -DHAVE_WIN32UI=FALSE
        ${_disable_carotene}
        ${_clang_cl_flags}
+       ${OPENCV_IPPICV_URL}
 )
 

@@ -1,0 +1,14 @@
+{
+  "name": "libnoise",
+  "version": "1.0",
+  "description": "SoftFever fork of libnoise, used by OrcaSlicer for fuzzy-skin noise generation.",
+  "homepage": "https://github.com/SoftFever/Orca-deps-libnoise",
+  "license": "LGPL-2.1-or-later",
+  "supports": "!uwp",
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    }
+  ]
+}

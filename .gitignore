@@ -41,6 +41,7 @@ src/OrcaSlicer-doc/
 *.no-debug.yml
 resources/profiles/user/default
 *.code-workspace
+/CMakeUserPresets.json
 deps_src/build/
 test.js
 /.cache/
@@ -51,6 +52,7 @@ internal_docs/
 # Python bytecode
 __pycache__/
 *.pyc
+/vscode-build-*/
 *.opc
 /.test/
 docs/superpowers/
