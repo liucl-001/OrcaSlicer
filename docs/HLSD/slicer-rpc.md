@@ -28,7 +28,9 @@ if that port is taken the server falls back to an ephemeral one.
 On start the server writes `<data_dir>/rpc.json` describing how to reach it:
 `app`, `version`, `port`, `url`, `mcp_url`, `token`, `pid` and `transport`.
 That file is how a caller discovers the token, which is freshly generated for
-each run and never printed.
+each run and never printed. On shutdown the file is removed again, unless it no
+longer describes this process (a second instance may have taken over the same
+data directory).
 
 Only HTTP is offered. A stdio transport is deliberately absent: the endpoint
 exists to serve a process that is already running with its own windows and
@@ -64,8 +66,9 @@ layer. The rest go to the GUI host:
 | `model.info` | Objects, plate count, export state and project file of the current plater. |
 | `preset.list` | Printer, process and filament presets from the loaded vendor bundle. |
 | `preset.set` | Select presets by name and apply them; reports `applied=false` and the requested values when the GUI overrides the selection for compatibility. |
-| `slice.run` | Export the current plate(s) to a given G-code path and block until the background export finishes, then report path, existence and size. |
-| `slice.status` | Whether an export is currently scheduled. |
+| `slice.run` | Export one plate to a given G-code path and block until the export finishes, then report the written file(s) with their size. |
+| `slice.cancel` | Stop the running or scheduled slicing/export, like the GUI cancel button. |
+| `slice.status` | Whether an export is scheduled, whether the worker runs, and which plate is current. |
 
 MCP tool names are the method names with dots replaced by underscores, so
 `slice_run` calls `slice.run`.
@@ -75,11 +78,27 @@ MCP tool names are the method names with dots replaced by underscores, so
 `slice.run` does not reimplement slicing. It calls a new
 `Plater::export_gcode_to_file()`, which invokes the same
 `Plater::priv::export_gcode()` that File > Export G-code reaches after its file
-dialog, and then clears the flag that would otherwise put up the post-slicing
-warnings dialog. The export itself is asynchronous: the plater schedules it and
-the background slicing process writes the file, so the method polls
-`is_export_gcode_scheduled()` until the job leaves the queue and then checks
-that the file was actually written.
+dialog, performs the same bookkeeping (export notification, exporting status,
+last output path and directory) and then clears the flag that would otherwise
+put up the post-slicing warnings dialog. It deliberately skips
+`update_restart_background_process()`, because that reports an invalid
+configuration through a modal dialog, which must not open behind an automated
+caller's back; an invalid configuration instead surfaces as "the export finished
+but no G-code was written".
+
+The export itself is asynchronous: the plater schedules it, the background
+slicing process writes the file, and the plater's completion handler resets the
+export path. The method therefore polls the plater until both the export path and
+the worker are released, and then looks at the directory: a file name template is
+expanded through the print statistics and a post-processing script may rename the
+file, so the reply lists what was actually written rather than echoing the
+requested path.
+
+Slicing works on one plate at a time, the current one, so `slice.run` accepts a
+1-based `plate` and switches the plater to it first. `slice.cancel` stops the
+worker and drops the export path, the same two steps the GUI takes when the user
+cancels; a `slice.run` that was waiting on that job reports `-32010` rather than
+a missing output file, and the worker is restartable afterwards.
 
 Because it is the same function with the same configuration, the G-code matches
 a hand-driven export; the only differences are the missing save dialog and the
@@ -90,5 +109,5 @@ line.
 Errors are reported as JSON-RPC error objects with stable codes: `-32001` no
 plater, `-32002` no preset bundle, `-32003` no model, `-32004` export already
 scheduled, `-32005` the export cannot be started, `-32006` timeout, `-32007` the
-export finished without writing a file, `-32008` unknown preset, `-32602`
-malformed parameters.
+export finished without writing a file, `-32008` unknown preset, `-32010`
+cancelled, `-32602` malformed parameters.
