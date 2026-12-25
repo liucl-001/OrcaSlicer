@@ -18,26 +18,31 @@
 
 #include <functional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 namespace plugin_host {
 
 // Delivers an event to the plugin that owns it. Called from the UI thread, so the implementation has
-// to be cheap and must not block: the app's sink queues the frame for a writer thread.
-using EventSink = std::function<void(const std::string& topic, const std::string& payload_json)>;
+// to be cheap and must not block: the app's sink queues the frame for a writer thread. An empty
+// plugin id means "everyone".
+using EventSink = std::function<void(const std::string& plugin_id, const std::string& topic,
+                                     const std::string& payload_json)>;
 
 class GuiHostPort : public ph::HostPort {
 public:
     void set_event_sink(EventSink sink);
 
-    ph::RpcResult invoke(ph::Face face, const std::string& name,
+    // `caller` names the plugin on whose behalf the capability runs. It is what keeps one plugin out
+    // of another's tabs; an empty caller is the host itself (self-test, future console).
+    ph::RpcResult invoke(const std::string& caller, ph::Face face, const std::string& name,
                          const std::string& args_json) override;
 
-    // Debug helpers for the startup self-test: the buttons of every plugin tab, and a way to fire one
-    // through exactly the path a real click takes. Both are no-ops in a release sense — nothing else
-    // calls them.
-    std::vector<std::pair<int, std::string>> plugin_buttons() const;
+    // Debug helpers for the startup self-test: (tab, control id, owner) of every plugin button, and a
+    // way to fire one through exactly the path a real click takes. Both are no-ops in a release
+    // sense — nothing else calls them.
+    std::vector<std::tuple<int, std::string, std::string>> plugin_buttons() const;
     bool simulate_control_click(int tab, const std::string& id);
 };
 

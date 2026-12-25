@@ -60,6 +60,7 @@ enum class ControlKind { Label, Button, Text, Check };
 struct TabEntry {
     int                                 tab  = -1;
     wxWindow*                           page = nullptr;
+    std::string                         owner; // plugin id that created it; empty = host
     std::map<std::string, wxWindow*>    controls;
     std::map<std::string, ControlKind>  kinds;
 };
@@ -70,10 +71,27 @@ std::vector<TabEntry> g_tabs; // written on the UI thread; read anywhere under t
 std::mutex g_sink_mu;
 EventSink  g_sink;
 
+// Caller holds g_tabs_mu.
+TabEntry* find_tab(int tab);
+
+// Caller holds g_tabs_mu. The host itself has no id and may touch anything it built; a plugin may
+// only touch what it created.
+bool may_touch(const TabEntry& entry, const std::string& caller)
+{
+    return caller.empty() || entry.owner.empty() || entry.owner == caller;
+}
+
 // Called on the UI thread from a wx handler, so it must only queue: the write itself happens on the
 // plugin host's writer thread.
 void emit_control_event(int tab, const std::string& id, const char* event, const wxString& value)
 {
+    std::string owner;
+    {
+        std::lock_guard<std::mutex> lock(g_tabs_mu);
+        if (TabEntry* entry = find_tab(tab); entry != nullptr)
+            owner = entry->owner;
+    }
+
     EventSink sink;
     {
         std::lock_guard<std::mutex> lock(g_sink_mu);
@@ -81,7 +99,7 @@ void emit_control_event(int tab, const std::string& id, const char* event, const
     }
     if (!sink)
         return;
-    sink("ui.control",
+    sink(owner, "ui.control",
          json{{"tab", tab}, {"id", id}, {"event", event}, {"value", value.ToUTF8().data()}}.dump());
 }
 
@@ -94,7 +112,7 @@ TabEntry* find_tab(int tab)
     return nullptr;
 }
 
-ph::RpcResult ui_tab_create(const json& args)
+ph::RpcResult ui_tab_create(const json& args, const std::string& caller)
 {
     MainFrame* frame = wxGetApp().mainframe;
     if (frame == nullptr || frame->m_tabpanel == nullptr)
@@ -107,7 +125,8 @@ ph::RpcResult ui_tab_create(const json& args)
     wxBoxSizer* sizer   = new wxBoxSizer(wxVERTICAL);
 
     TabEntry entry;
-    entry.page = page;
+    entry.page  = page;
+    entry.owner = caller;
 
     // Bindings need the final tab index, which only exists after insertion: hand them a slot that is
     // filled in below.
@@ -178,7 +197,7 @@ ph::RpcResult ui_tab_create(const json& args)
     return ph::rpc_ok(json{{"tab", index}}.dump());
 }
 
-ph::RpcResult ui_tab_remove(const json& args)
+ph::RpcResult ui_tab_remove(const json& args, const std::string& caller)
 {
     MainFrame* frame = wxGetApp().mainframe;
     if (frame == nullptr || frame->m_tabpanel == nullptr)
@@ -192,6 +211,9 @@ ph::RpcResult ui_tab_remove(const json& args)
         std::lock_guard<std::mutex> lock(g_tabs_mu);
         for (auto it = g_tabs.begin(); it != g_tabs.end(); ++it) {
             if (it->tab == index) {
+                if (!may_touch(*it, caller))
+                    return ph::rpc_error(ph::kErrInvalidParams,
+                                         "tab " + std::to_string(index) + " belongs to another plugin");
                 g_tabs.erase(it);
                 ours = true;
                 break;
@@ -232,7 +254,7 @@ ph::RpcResult ui_tab_title(const json& args)
     return ph::rpc_ok(json(frame->m_tabpanel->GetPageText(static_cast<size_t>(index)).ToUTF8().data()).dump());
 }
 
-ph::RpcResult ui_control_set_value(const json& args)
+ph::RpcResult ui_control_set_value(const json& args, const std::string& caller)
 {
     const int         tab = args.value("tab", -1);
     const std::string id  = args.value("id", std::string());
@@ -242,6 +264,8 @@ ph::RpcResult ui_control_set_value(const json& args)
     TabEntry* entry = find_tab(tab);
     if (entry == nullptr)
         return ph::rpc_error(ph::kErrInvalidParams, "no such plugin tab");
+    if (!may_touch(*entry, caller))
+        return ph::rpc_error(ph::kErrInvalidParams, "tab " + std::to_string(tab) + " belongs to another plugin");
     auto control = entry->controls.find(id);
     if (control == entry->controls.end())
         return ph::rpc_error(ph::kErrInvalidParams, "no control '" + id + "' in tab " + std::to_string(tab));
@@ -257,7 +281,7 @@ ph::RpcResult ui_control_set_value(const json& args)
     return ph::rpc_ok("true");
 }
 
-ph::RpcResult ui_control_set_enabled(const json& args)
+ph::RpcResult ui_control_set_enabled(const json& args, const std::string& caller)
 {
     const int         tab     = args.value("tab", -1);
     const std::string id      = args.value("id", std::string());
@@ -267,6 +291,8 @@ ph::RpcResult ui_control_set_enabled(const json& args)
     TabEntry* entry = find_tab(tab);
     if (entry == nullptr)
         return ph::rpc_error(ph::kErrInvalidParams, "no such plugin tab");
+    if (!may_touch(*entry, caller))
+        return ph::rpc_error(ph::kErrInvalidParams, "tab " + std::to_string(tab) + " belongs to another plugin");
     auto control = entry->controls.find(id);
     if (control == entry->controls.end())
         return ph::rpc_error(ph::kErrInvalidParams, "no control '" + id + "' in tab " + std::to_string(tab));
@@ -392,15 +418,18 @@ ph::RpcResult ui_notify(const json& args)
 // Runs on the UI thread; returns false when the control is gone.
 bool click_control_now(int tab, const std::string& id)
 {
-    std::lock_guard<std::mutex> lock(g_tabs_mu);
-    TabEntry* entry = find_tab(tab);
-    if (entry == nullptr)
-        return false;
-    auto control = entry->controls.find(id);
-    if (control == entry->controls.end() || entry->kinds[id] != ControlKind::Button)
-        return false;
-    wxButton* button = static_cast<wxButton*>(control->second);
-    // Through the real handler, not a shortcut: whatever a user click does, this does.
+    wxButton* button = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_tabs_mu);
+        TabEntry* entry = find_tab(tab);
+        if (entry == nullptr)
+            return false;
+        auto control = entry->controls.find(id);
+        if (control == entry->controls.end() || entry->kinds[id] != ControlKind::Button)
+            return false;
+        button = static_cast<wxButton*>(control->second);
+    }
+    // Out of the lock: the handler asks the tab registry who owns the tab, and that needs it.
     wxCommandEvent event(wxEVT_BUTTON, button->GetId());
     event.SetEventObject(button);
     return button->GetEventHandler()->ProcessEvent(event);
@@ -414,14 +443,14 @@ void GuiHostPort::set_event_sink(EventSink sink)
     g_sink = std::move(sink);
 }
 
-std::vector<std::pair<int, std::string>> GuiHostPort::plugin_buttons() const
+std::vector<std::tuple<int, std::string, std::string>> GuiHostPort::plugin_buttons() const
 {
-    std::vector<std::pair<int, std::string>> out;
-    std::lock_guard<std::mutex>              lock(g_tabs_mu);
+    std::vector<std::tuple<int, std::string, std::string>> out;
+    std::lock_guard<std::mutex>                            lock(g_tabs_mu);
     for (const TabEntry& entry : g_tabs) {
         for (const auto& control : entry.controls) {
             if (entry.kinds.at(control.first) == ControlKind::Button)
-                out.emplace_back(entry.tab, control.first);
+                out.emplace_back(entry.tab, control.first, entry.owner);
         }
     }
     return out;
@@ -456,7 +485,7 @@ bool GuiHostPort::simulate_control_click(int tab, const std::string& id)
     return slot->ok;
 }
 
-ph::RpcResult GuiHostPort::invoke(ph::Face face, const std::string& name,
+ph::RpcResult GuiHostPort::invoke(const std::string& caller, ph::Face face, const std::string& name,
                                   const std::string& args_json)
 {
     (void) face;
@@ -498,17 +527,17 @@ ph::RpcResult GuiHostPort::invoke(ph::Face face, const std::string& name,
     if (name == "command.ui.notify")
         return ui_notify(args);
     if (name == "command.ui.tab.create")
-        return ui_tab_create(args);
+        return ui_tab_create(args, caller);
     if (name == "command.ui.tab.remove")
-        return ui_tab_remove(args);
+        return ui_tab_remove(args, caller);
     if (name == "data.ui.tab.count")
         return ui_tab_count();
     if (name == "data.ui.tab.title")
         return ui_tab_title(args);
     if (name == "command.ui.control.set_value")
-        return ui_control_set_value(args);
+        return ui_control_set_value(args, caller);
     if (name == "command.ui.control.set_enabled")
-        return ui_control_set_enabled(args);
+        return ui_control_set_enabled(args, caller);
     if (name == "command.ui.panel.show")
         return unimplemented(name, "a modal panel is the tab builder plus a dialog around it");
     if (name == "command.ui.preferences.register_tab" || name == "command.ui.preferences.open" ||
