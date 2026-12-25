@@ -32,7 +32,7 @@
 
 1. `plugins_base/pack.hxx` 把**裸指针**按 `sizeof(pointer)` memcpy 进流（`is_pointer_v` 分支），并把 `char*` 返回值靠 `pack_free` 在对方进程 `free()` —— 跨进程全不成立
 2. `AnycubicContext::StartDownload(url, callback, ctx)` 把**函数指针 + 上下文指针**当参数传进插件做回调 —— 最典型的进程内耦合
-3. 现有静态插件（`plugins_list.cpp` 那批）直接 `#include <slic3r/GUI/Plater.hpp>` 并调 `wxGetApp().plater()` —— 它们是编译期编进主程序的，对隔离毫无作用，新仓库不沿用该结构
+3. 现有静态插件（`plugins_list.cpp` 那批）直接 `#include <slic3r/GUI/Plater.hpp>` 并调 `wxGetApp().plater()` —— 它们**不是**要被替换的过渡物，而是业务插件赖以干活的能力层（见 §3.1）。需要改的是它们的**对外形态**（从进程内 `ExecuteFunction` 变成宿主 API），不是它们的归属
 
 ## 3. 总体架构与权责划分
 
@@ -68,6 +68,53 @@
 - 形态等价于 `view = f(state)`：插件发状态补丁，宿主渲染；用户操作 → 意图 → 插件算新补丁 → 回来
 
 该决定的直接后果：**"两边谁的数据对"这个问题在设计层面消失**，剩下的只有传输、并发与背压。
+
+## 3.1 能力层（进程内）与应用层（进程外）
+
+### 隔离边界不是"插件 vs 宿主"，而是"应用层 vs 能力层"
+
+现有静态插件（`app`、`utility`、`info_manage`、`tabbook`、`preferences`、`notify`、`downloader`、`manager`、`httpclient`、`home_dialog`、`xrc`）提供的不是业务，而是**主程序的能力出口**：加载模型、取当前 G-code、读写预设、导出 3mf、下载、弹对话框、加标签页、拿系统语言/区域/深色模式、取凭据、检查更新、发 HTTP。业务插件之所以薄，是因为脏活都在这层。
+
+因此：
+
+| 层 | 归属 | 位置 | 许可证影响 |
+| --- | --- | --- | --- |
+| 能力层（静态插件） | 主程序功能的一部分 | **进程内**，允许直接调 `Plater`/`MainFrame` | 属 AGPL 覆盖范围，本就随主程序开源，无风险 |
+| 应用层（闭源业务插件） | 第三方/自研闭源 | **独立进程**，只消费宿主 API | 与主程序零代码共享 |
+
+去掉能力层，进程外的业务插件什么也做不了；所以**能力层必须保留在进程内，并重新表述成一套对外的宿主 API**。这是本设计的前置工作量，比插件协议本身更大。
+
+### 现有能力清单（来源：`plugins/*/detail/*.cpp` 的 `REGISTER_FUNCATION`，共 45 处 + httpclient 的 3 个直调方法）
+
+| 能力域 | 方法 | 类别 |
+| --- | --- | --- |
+| `app` | `import(paths)`、`current_gcode_file()`、`recent_projects()`、`handler_web_request(cmd)` | B / A / A / B |
+| `utility` | `pcid`、`is_test_env`、`is_china_env`、`dark_mode`、`region`、`language`、`get_temp_path`、`get_download_path`/`set_download_path`、`get_slic3r_version`、`get_app_version`、`get_app_version_code` | A（`pcid` 属 D） |
+| `utility`（凭据） | `get_access_token`/`set_access_token`、`get_user_info`/`set_user_info`、`clear_login_info`、`is_auto_login`/`set_auto_login` | **D** |
+| `info_manage` | `get_default_gcode_file_name`、`get_curr_plate_printer_model_name`、`get_curr_plate_Index`、`get_preset_filament`、`check_is_all_plates_selected` | A |
+| `info_manage` | `autoExport_gcode3mf`、`send_upload_file_cloud_event` | **C** |
+| `home_dialog` | `show_dialog`、`show_message_dialog`、`show_rich_message_dialog`、`show_error_dialog` | **B** |
+| `tabbook` | `CreateTab`、`RemoveTab`、`GetTabTitle`、`GetTabCount` | B / B / A / A |
+| `preferences` | `register_tab`、`open` | **B** |
+| `notify` | `popup_notification` | B |
+| `downloader` | `start_download(url, …)`（带进度回调） | **C** |
+| `manager` | `has_package`、`check_update`、`start_download_plugin` | A / **C** / **C** |
+| `httpclient` | `Download`、`Get`、`Post` | **C**（同步 HTTP，必须挪出 RPC 线程） |
+
+### 四类能力的契约差异
+
+| 类别 | 含义 | API 契约 |
+| --- | --- | --- |
+| **A 查询/小数据** | 返回标量或小 JSON，无副作用 | 普通 RPC，任意线程，可缓存，可批量 |
+| **B 主线程 / UI** | 触碰 wx 或必须主线程 | 必须投递到 GUI 线程；返回 `job_id` + 完成通知，不阻塞调用方 |
+| **C 长任务** | 导出、下载、检查更新、HTTP | 一律 job 化：`{job_id}` → 进度 `data` 推送 → 完成事件；支持取消 |
+| **D 敏感** | 凭据、身份、设备码 | 需权限声明；不回显明文；不落日志；仅本机回环可用 |
+
+### 对协议的影响
+
+- 能力层 API 与插件自身的 `rpc` 复用同一条 WS，但方法名空间分开：宿主侧方法统一前缀 `host.*`（如 `host.app.import`、`host.utility.language`），插件侧方法不带前缀
+- 每个方法在注册表里声明 `{thread: any|ui, kind: query|job, perm: none|fs|net|credential}`，宿主侧据此路由与鉴权，插件侧只有公开 schema，看不到实现
+- C 类方法一律返回 `job_id`，绝不在调用上同步等（HTTP 下载几十 MB 会把 RPC 链路堵死）
 
 ## 4. 传输层
 
@@ -301,6 +348,7 @@ docs/HLSD/plugin-process-ui-bridge.md
 
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |
+| **P-1** | **能力层 API 化**：把 `app`/`utility`/`info_manage`/`dialog`/`tabbook`/`preferences`/`notify`/`downloader`/`manager`/`httpclient` 这 45+ 个函数注册进宿主能力注册表，标注 `thread/kind/perm`，对外发 JSON schema | 能力层仍留在进程内，插件通过 `host.*` 调用；A 类方法全部可调，C 类全部 job 化 |
 | P0 | 纯业务：`ExecuteFunction` 走 JSON，禁指针/禁 `char*` 所有权；子进程拉起与握手 | 一个 `gcode.postprocess` 插件跑通，产物与无插件时一致（除标注行） |
 | P1 | 原生控件最小闭环：`panel.create(xrc)` + `discrete` 事件 + `set_value` + 回声抑制 | 一个面板带按钮和输入框，点按钮后插件回改文本 |
 | P2 | 状态与数据：`rev`/`conflict`/`state_hash`、虚拟列表分页、订阅通道 | 万行列表滚动不卡 UI；冲突有明确回调 |
