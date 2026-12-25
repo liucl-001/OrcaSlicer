@@ -501,9 +501,12 @@ WS 发送队列不能无限增长。阈值到达时按语义分级：
 ## 12. 目录与构建
 
 ```
-src/plugin_host/                 # 新代码全部在此，独立 static target
-  PluginProtocol.hpp/.cpp        # 帧定义、序列化、seq/gen
-  PluginProcess.cpp/.hpp         # 子进程拉起、握手、重启、退出
+src/plugin_host/                 # 新代码全部在此，独立 static target（plugin_host_core）
+  PluginWire.hpp                 # 帧定义（4 字节长度前缀 + JSON）、跨平台 socket 辅助【已落地】
+  PluginSupervisor.hpp/.cpp      # 子进程拉起、握手、RPC、看门狗、重启与熔断【已落地，P0 地基】
+  tools/chaos_plugin/            # 混沌插件：echo/crash/hang/badframe/bigframe/slow【已落地】
+  tools/plugin_smoke/            # 7 个故障场景的可执行验收【已落地】
+  PluginProtocol.hpp/.cpp        # 序列化、seq/gen（帧层已由 PluginWire 承担，此文件按需再拆）
   ProcessPluginsManager.cpp      # PluginsManager 的进程化实现
   PluginUiHost.cpp/.hpp          # 位置注册表、XRC 实例化、通用事件绑定器
   PluginOps.cpp/.hpp             # op 应用器
@@ -514,6 +517,8 @@ plugin_host/                     # 插件侧运行时可执行（可单独分发
 docs/HLSD/plugin-process-ui-bridge.md
 ```
 
+- `plugin_host_core` 刻意不依赖 wx / libslic3r / OpenPlugin SDK，只认进程、帧与 RPC；SDK 适配层（`ProcessPluginsManager`）等 SDK 源托管定下来再接，因此本目录可单独构建与验收：`cmake -S src/plugin_host -B build/ph -DPH_BUILD_TOOLS=ON`，`plugin_smoke` 覆盖 7 个故障场景
+
 - 上游挂钩点只有两处：`GUI_App`（启动/关闭 `ProcessPluginsManager`）、`MainFrame`/`Plater`（注册窗口位置）
 - `ProcessPluginsManager` 与既有 `slicer_rpc` 共用 HTTP/token/发现文件的实现（抽一个小公共库，避免两份重复）
 
@@ -522,7 +527,7 @@ docs/HLSD/plugin-process-ui-bridge.md
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |
 | **P-1** | **泛化面先行**：落地 `host.command` / `host.action` / `host.data` / `host.events` 四个面 + `ui.*` 最小集；现有 45 个函数中能折叠进这四个面的直接折叠（下表），只剩真正需要专用的少数（`import`、`autoExport_gcode3mf`、`start_download`、`show_*_dialog`、`register_tab`）单独实现 | 插件能通过四个面完成"读预设→按规则派生参数→触发导出"这条业务链，全程不新增宿主接口 |
-| P0 | 纯业务：`ExecuteFunction` 走 JSON，禁指针/禁 `char*` 所有权；子进程拉起与握手；**混沌插件 + 超时/看门狗/崩溃重启**（§8.1 的地基部分同期落地） | 一个 `gcode.postprocess` 插件跑通；混沌插件能稳定触发崩溃/挂死并被正确收尸 |
+| P0 | 纯业务：`ExecuteFunction` 走 JSON，禁指针/禁 `char*` 所有权；子进程拉起与握手；**混沌插件 + 超时/看门狗/崩溃重启**（§8.1 的地基部分同期落地）。*地基已落地*：`src/plugin_host` 的 Supervisor + chaos_plugin + plugin_smoke，7 个场景 33 项检查全绿 | 一个 `gcode.postprocess` 插件跑通；混沌插件能稳定触发崩溃/挂死并被正确收尸 |
 | P1 | 原生控件最小闭环：`panel.create(xrc)` + `discrete` 事件 + `set_value` + 回声抑制 | 一个面板带按钮和输入框，点按钮后插件回改文本 |
 | P2 | 状态与数据：`rev`/`conflict`/`state_hash`、虚拟列表分页、订阅通道 | 万行列表滚动不卡 UI；冲突有明确回调 |
 | P3 | WebView 页面 + JS 桥 + blob | 一个 WebView 插件面板正常收发 |
