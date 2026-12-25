@@ -1,4 +1,4 @@
-#include "slic3r/GUI/SlicerRpc.hpp"
+#include "slicer_rpc/SlicerRpc.hpp"
 
 #include <atomic>
 #include <chrono>

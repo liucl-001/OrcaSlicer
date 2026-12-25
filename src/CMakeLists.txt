@@ -126,6 +126,13 @@ if (SLIC3R_GUI)
     message(STATUS "wx libs: ${wxWidgets_LIBRARIES}")
 
     add_subdirectory(slic3r)
+    # Loopback JSON-RPC / MCP endpoint for the running GUI instance
+    # (self contained in src/slicer_rpc). libslic3r_gui references its
+    # symbols, so every target linking the GUI has to link it as well.
+    add_subdirectory(slicer_rpc)
+    if (TARGET orca_stubgen)
+        target_link_libraries(orca_stubgen PRIVATE slicer_rpc)
+    endif ()
 endif()
 
 if(ORCA_TOOLS)
@@ -207,6 +214,11 @@ endif ()
 if (SLIC3R_GUI)
 #    target_link_libraries(OrcaSlicer ws2_32 uxtheme setupapi libslic3r_gui ${wxWidgets_LIBRARIES})
 target_link_libraries(OrcaSlicer libslic3r_gui wxInspector::wxInspector)
+# Loopback JSON-RPC / MCP endpoint (src/slicer_rpc). libslic3r_gui references
+# its symbols, so the final link has to provide them.
+if (TARGET slicer_rpc)
+    target_link_libraries(OrcaSlicer slicer_rpc)
+endif ()
     if (MSVC)
         # Generate debug symbols even in release mode.
         target_link_options(OrcaSlicer PUBLIC "$<$<CONFIG:RELEASE>:/DEBUG>")
