@@ -260,6 +260,7 @@
 #include "slic3r/GUI/ConfigWizardTypes.hpp"
 #include "slic3r/GUI/Gizmos/GLGizmosManager.hpp"
 #include "slic3r/GUI/HttpServer.hpp"
+#include "slic3r/GUI/SlicerRpc.hpp"
 #include "slic3r/GUI/ImGuiWrapper.hpp"
 #include "slic3r/GUI/ParamsDialog.hpp"
 #include "slic3r/GUI/ParamsPanel.hpp"
@@ -1272,6 +1273,7 @@ GUI_App::GUI_App()
     , m_downloader(std::make_unique<Downloader>())
 	, m_other_instance_message_handler(std::make_unique<OtherInstanceMessageHandler>())
     , m_http_server(std::make_unique<HttpServer>())
+    , m_slicer_rpc(std::make_unique<SlicerRpcServer>())
     , m_action_registry(std::make_unique<ActionRegistry>())
 {
 	//app config initializes early becasuse it is used in instance checking in OrcaSlicer.cpp
@@ -1310,6 +1312,8 @@ void GUI_App::shutdown()
 
     if (m_is_recreating_gui) return;
     stop_http_server();
+    if (m_slicer_rpc)
+        m_slicer_rpc->stop();
     set_closing(true);
     Slic3r::PluginManager::instance().set_shutting_down();
 
@@ -2941,6 +2945,8 @@ bool GUI_App::OnInit()
 int GUI_App::OnExit()
 {
     stop_http_server();
+    if (m_slicer_rpc)
+        m_slicer_rpc->stop();
     stop_sync_user_preset();
     // Also stopped when the main window closes. Its threads read the app config, which ~GUI_App deletes before the updater.
     if (preset_updater != nullptr)
@@ -3902,6 +3908,11 @@ bool GUI_App::on_init_inner()
     flush_logs();
 
     BOOST_LOG_TRIVIAL(info) << "finished the gui app init";
+    // Expose the running instance to local JSON-RPC / MCP clients. Started
+    // once the plater and presets are ready, so every request hits the same
+    // code path the GUI uses.
+    if (m_slicer_rpc)
+        m_slicer_rpc->start();
     if (m_config_corrupted) {
         m_config_corrupted = false;
         show_error(nullptr,
