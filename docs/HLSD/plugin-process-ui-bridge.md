@@ -1,0 +1,321 @@
+# 插件进程隔离与界面挂载 — High Level Design
+
+## 1. 目标与非目标
+
+### 目标
+
+自研业务插件以**独立进程**运行（闭源、可崩溃、可单独升级），同时：
+
+1. 插件的能力仍能被主程序调用（切片参数校验、G-code 后处理、设备会话等业务面）
+2. 插件提供的**界面元素**能挂进主进程的窗口布局（按钮、输入框、列表、WebView 页面）
+3. 主程序与插件之间**双向交互**：用户操作上报给插件，插件状态回流到界面
+4. 主程序侧的宿主状态（当前预设、切片进度、设备状态）能被插件按需订阅
+
+### 非目标
+
+- **逐层 / 逐对象的切片主干钩子**：`SlicingPipelineContext` 借的是 `Print`/`PrintObject` 活指针，跨进程等于搬几何，且会破坏"与 GUI 手工切片完全一致"的既有硬指标。这类钩子留给进程内路径，不进本设计
+- **在子进程里创建 wxWidgets 控件再嵌回宿主**：不做
+- 子进程使用 OrcaSlicer 的任何头文件、类型或库（见 §11）
+
+## 2. 既有基础与它的问题
+
+### 可复用的现成物
+
+| 来源 | 内容 | 本设计如何用 |
+| --- | --- | --- |
+| OpenPlugin SDK（`plugins_base`，Mulan PSL v2） | `PluginsManager`、`PluginRouter::ExecuteFunction(plugin, fname, IStream*, OStream*)`、`PluginHost`、`PMConfig`、`EventType` 五个生命周期事件、`CreatePanel(position, xrcName, xrc)`、`AddWidget(position, wxWindow*)`、`WatchWindow` | 业务调用的**函数形状**与界面位置的**注册语义**沿用；载荷与生命周期改走新协议 |
+| `src/slicer_rpc/`（本项目已实现） | loopback HTTP、Bearer token、`rpc.json` 发现文件、pid 活性检查 | 传输层的骨架、握手与发现机制 |
+| `PluginPages.cpp` 的 `PLUGIN_PAGE_BRIDGE_JS` | `window.wx.postMessage` + 重试等待 handler 注册 | WebView 页面的 JS 桥 |
+| `plugins/xrc/detail/handlers/xh_*.cpp` | 自定义 XRC handler，负责造宿主风格控件（`Button`、`ACSpinInput` 等） | 原样保留，只是造出来的控件改由宿主统一绑定事件 |
+
+### 现状里必须改掉的三处硬耦合
+
+1. `plugins_base/pack.hxx` 把**裸指针**按 `sizeof(pointer)` memcpy 进流（`is_pointer_v` 分支），并把 `char*` 返回值靠 `pack_free` 在对方进程 `free()` —— 跨进程全不成立
+2. `AnycubicContext::StartDownload(url, callback, ctx)` 把**函数指针 + 上下文指针**当参数传进插件做回调 —— 最典型的进程内耦合
+3. 现有静态插件（`plugins_list.cpp` 那批）直接 `#include <slic3r/GUI/Plater.hpp>` 并调 `wxGetApp().plater()` —— 它们是编译期编进主程序的，对隔离毫无作用，新仓库不沿用该结构
+
+## 3. 总体架构与权责划分
+
+```
+┌──────────────────────────── 主进程 ────────────────────────────┐
+│  GUI 线程        PluginUiHost                                  │
+│                  ├─ 位置注册表（position → sizer / slot）      │
+│                  ├─ XRC 实例化 + 控件表（name → wxWindow*）     │
+│                  ├─ 通用事件绑定器（按控件类绑事件 → 意图队列） │
+│                  └─ op 应用器（set_value / list / image / …）   │
+│  单一 GUI 队列：IntentEvent 与 ApplyOps 按到达顺序混合入队      │
+│  切片 worker     业务调用（ExecuteFunction 代理）               │
+│  IO 线程         每插件一条 WebSocket（收发、seq、背压）        │
+│  Blob 服务       loopback HTTP，按 content-hash 提供二进制      │
+└────────────────────────────────────────────────────────────────┘
+                          ▲ WebSocket（唯一必需通道）
+                          ▼
+┌──────────────────────── 插件进程 ──────────────────────────────┐
+│  plugin_host 可执行                                            │
+│   ├─ 协议层：握手、seq、generation、resync                     │
+│   ├─ 业务：REGISTER_FUNCTION 注册的处理函数（纯 JSON 入出）     │
+│   ├─ 模型：插件自己的数据权威（面板状态机）                     │
+│   └─ Blob 服务：自己的资源 / 图片，按需给宿主 URL              │
+└────────────────────────────────────────────────────────────────┘
+```
+
+### 核心权责决定
+
+**插件进程是数据权威，宿主是只读镜像 + 用户意图采集器。**
+
+- 宿主只做两件事：把插件下发的状态渲染出来；把用户操作变成意图上报
+- 宿主**永远不自己改模型**（不"顺手"调 `plater()->...` 改插件负责的界面状态）
+- 形态等价于 `view = f(state)`：插件发状态补丁，宿主渲染；用户操作 → 意图 → 插件算新补丁 → 回来
+
+该决定的直接后果：**"两边谁的数据对"这个问题在设计层面消失**，剩下的只有传输、并发与背压。
+
+## 4. 传输层
+
+### 通道选择
+
+- **WebSocket over `127.0.0.1` 是唯一必须支持的通道**。理由：三平台 webview（WebView2 / WKWebView / WebKitGTK）都能连；named pipe 与 UDS 在 JS 里不可达；WS 自带帧定界、心跳、重连
+- HTTP 只承担两件事：WebView 静态资源、blob 下载
+- 命名管道 / UDS 只作为后续可选优化，不得成为唯一路径
+
+### 连接与握手
+
+1. 宿主按插件清单（`plugin.json`）拉起 `plugin_host`，等待其监听端口
+2. `hello`：`{api_version, plugin_id, plugin_version, generation}`；宿主校验 `api_version` 主版本，不匹配直接拒绝并记录
+3. `ready`：插件回 `{capabilities:[...], panels:[...]}`，宿主据此决定挂载位置
+4. 鉴权沿用 `slicer_rpc` 的做法：一次性 token 放在 WS `Sec-WebSocket-Protocol` 或首个帧；只监听 `127.0.0.1`
+5. 发现文件（可选）：`<plugin_dir>/endpoint.json`，含 port/token/pid，供宿主与调试工具定位；进程退出时删除，仅当文件内 pid 等于自己才删
+
+### 帧格式
+
+单条 WS 文本帧 = 一个 JSON 对象，按 `kind` 分四类：
+
+```
+宿主 → 插件
+{ "kind":"intent", "gen":7, "seq":1234, "panel":"p3", "ctrl":"btn_apply",
+  "evt":"click", "value":null, "rev":41, "ts":1700000000 }
+
+{ "kind":"rpc", "gen":7, "id":9, "method":"slice.precheck", "args":{...} }
+
+{ "kind":"data", "gen":7, "series":"device_status", "delta":{...}, "ts":... }
+
+{ "kind":"ctrl", "gen":7, "evt":"init|gui_ready|finished|exit_gui|exit" }
+
+插件 → 宿主
+{ "kind":"op", "gen":7, "panel":"p3", "rev":42, "base_rev":41,
+  "ops":[ {"o":"set_value","ctrl":"txt_name","value":"PETG"} ] }
+
+{ "kind":"rpc.result", "gen":7, "id":9, "ok":true, "data":{...} }
+
+{ "kind":"resync", "gen":7, "panel":"p3", "reason":"seq_gap|rev_conflict|hash_mismatch" }
+
+{ "kind":"snapshot", "gen":7, "panel":"p3", "xml":"<xrc…>",
+  "controls":{"txt_name":{"value":"PETG","rev":42}}, "hash":"…" }
+```
+
+约定：
+
+- `seq`：宿主侧按插件单调递增，覆盖所有宿主→插件消息（intent/rpc/data/ctrl）
+- `gen`：插件重启后递增的世代号，旧 `gen` 的消息**全部丢弃**
+- 所有 op 幂等；重放不会造成副作用
+
+## 5. 意图通道：界面事件怎么到插件
+
+### 绑定方式：宿主代绑，插件看不到 wx 对象
+
+`Plugin::BindEvt(wxPanel*, …)` 这条路径**废弃**。改为：
+
+1. 宿主 `wxXmlResource::LoadPanel(parent, xrcName, xrc)` 造出面板
+2. 递归遍历子控件，以 XRC 的 `name` 属性为**稳定 id**（如 `p3.btn_apply`），建 `name → wxWindow*` 表
+3. 按控件运行时类型绑一组固定事件，每个 lambda 只做一件事：把 `{panel, ctrl, evt, value, rev}` 入队
+
+插件侧收到的永远只有名字与值，没有句柄、没有 wx 类型。
+
+### 事件映射表
+
+| 控件 | 绑定 wx 事件 | 线上 `evt` | 投递 | 载荷 |
+| --- | --- | --- | --- | --- |
+| `wxButton` / 宿主 `Button` | `wxEVT_BUTTON` | `click` | discrete | `{}` |
+| `wxCheckBox` | `wxEVT_CHECKBOX` | `value` | discrete | `bool` |
+| `wxRadioButton` | `wxEVT_RADIOBUTTON` | `select` | discrete | `bool` |
+| `wxTextCtrl` | `wxEVT_TEXT` | `value` | **coalesced** | `string` |
+| | `wxEVT_TEXT_ENTER` / `wxEVT_KILL_FOCUS` | `commit` | discrete | `string` |
+| `wxChoice` / `wxComboBox` | `wxEVT_CHOICE` / `wxEVT_COMBOBOX` | `select` | discrete | `index` |
+| `wxSpinCtrl(Double)` | `wxEVT_SPINCTRL` | `value` | **coalesced** | `number` |
+| `wxSlider` | `wxEVT_SLIDER` | `value` | **coalesced** | `number` |
+| `wxListBox` / `wxListCtrl` | `wxEVT_LISTBOX` / `ITEM_SELECTED` / `ITEM_ACTIVATED` | `select` / `activate` | discrete | `index` |
+| `wxNotebook` | `wxEVT_NOTEBOOK_PAGE_CHANGED` | `page` | discrete | `index` |
+| `wxTreeCtrl` | 选择变化 / 激活 | `select` / `activate` | discrete | `path` |
+| 任意控件 | `wxEVT_CONTEXT_MENU` | `menu` | discrete | 宿主弹菜单后回 `menu_selected{id}` |
+| 容器 | `wxEVT_SIZE`、滚动、hover | **不发** | — | 宿主本地处理 |
+
+### 三条投递语义
+
+| 语义 | 适用 | 合并策略 |
+| --- | --- | --- |
+| `discrete` | 点击、复选、下拉、Enter、提交 | 不丢、保序、立即发；队列有界，溢出则标 panel `stale` |
+| `coalesced` | 文本、滑块、SpinCtrl | 以 `panel/ctrl` 为键覆盖，16ms 合并刷新，只保最后一个值 |
+| `sampled` | 鼠标移动、滚动、拖动预览 | 可丢，最多每 50ms 一个 |
+
+### 四条必须实现的规则
+
+1. **回声抑制**：应用 `set_value` 时 `SetValue()` 在 GTK/macOS 上会触发 `wxEVT_TEXT`，形成 ping-pong。每个控件持 `applying` 标志，且应用前先比较值（相同不设），文本控件保住插入点
+2. **焦点控件不应用远端文本更新**：用户在输入框打字时插件下发 `set_value`，会打断 IME 组合（中文断字）。规则：焦点在身且脏的文本控件，远端值记为"待应用"，失焦后落地
+3. **模态对话框可重入**：`wxDialog::ShowModal()` 自己跑事件循环，期间消息继续到达。队列"冻结但继续收"：属于该对话框的消息单独路由，其余排队到模态返回后按序排空
+4. **应用 op 与上报事件共用同一个 GUI 队列**：WS 线程把 `ApplyOps` 和 `IntentEvent` 投进同一个 `CallAfter` 队列，保证到达顺序 = 应用顺序。否则典型竞态：插件下发 `set_value("abc")` 的同时用户敲键，op 后应用 → 模型与界面不一致
+
+### 为什么不做同步往返
+
+"事件发给插件、插件校验后再决定接受"是死锁制造机：wx 事件在 GUI 线程上，等待 IPC 回复就阻塞了整个界面，而插件进程可能正在回调宿主（`GetValue` / `CreatePanel`）。规则：**意图永不阻塞 GUI 线程**。需要校验的场景用"乐观本地 + 异步更正"——宿主先按本地默认渲染，插件回来用 op 更正（禁用控件、标红、回填）。必须在提交前强校验的，放进业务 RPC（`slice.precheck` 之类），那条链路本来就是异步的。
+
+## 6. 状态通道：数据怎么到界面
+
+### op 集合（插件 → 宿主）
+
+| `o` | 参数 | 说明 |
+| --- | --- | --- |
+| `panel.create` | `panel, position, xml` | 由 XRC 造面板并挂到位置 |
+| `panel.rebuild` | `panel, xml, keep_values` | 重建子树，按稳定 id 保留值 |
+| `panel.remove` | `panel` | 卸载 |
+| `set_value` | `ctrl, value` | 标量值 |
+| `set_label` / `set_enable` / `set_visible` | `ctrl, …` | 属性 |
+| `set_items` | `ctrl, items[]` | 下拉/列表全量（仅小集合） |
+| `list.set` | `ctrl, offset, rows[]` | 虚拟列表分页填充 |
+| `list.splice` | `ctrl, remove{}, insert{}` | 增量增删 |
+| `list.meta` | `ctrl, total, row_height` | 虚拟滚动参数 |
+| `image` | `ctrl, url, hash` | 位图槽位，URL 走 blob |
+| `show_dialog` | `kind, title, body, options[]` | 宿主在 GUI 线程弹原生对话框 |
+| `focus` | `ctrl` | 请求焦点（宿主可拒绝） |
+| `theme` | `colors{}, font{}, scale` | 主题/DPI 下发 |
+
+### 冲突处理：乐观并发，不许静默覆盖
+
+- 每个值带 `rev`；op 带 `base_rev`
+- `base_rev == 当前 rev` → 应用，`rev++`
+- 不相等 → **不应用**，回 `value.conflict{ctrl, local_value, rev}`，插件决定：按本地 rev 重试覆盖、放弃、或重新读取
+- 控件处于"用户正在编辑"（有焦点且脏）→ 远端 `set_value` 只记"待应用"，失焦后落地
+
+意义：当插件说"这行状态应该是 A"、用户说"我刚改成 B"时，不会有一方被悄悄吃掉，而有一个明确的回调点。
+
+### 一致性对账
+
+顺序（seq + 单队列）只保证"不丢不乱"，不保证"两边模型一样"。再加两层：
+
+1. **`state_hash`**：插件下发完一批 op 后附上它认为的哈希，宿主算自己的算一遍，不一致 → `resync`
+2. **`generation`**：插件重启后 `generation++`，旧 gen 的消息全部丢弃，防止在途消息把新面板写成旧状态
+
+### resync 流程
+
+```
+插件检测到 seq 跳号 / 收到 value.conflict / hash 不一致
+   → resync{panel}
+宿主 → snapshot{panel, xml, controls{name:{value,rev}}, hash}
+插件用 snapshot 重建状态机，此后恢复增量
+```
+
+## 7. 数据通道：宿主状态与二进制
+
+### 宿主状态：订阅制
+
+插件需要显示宿主侧的数据（设备状态、切片进度、当前预设值、工程信息）。这些不能靠推全量：
+
+- 插件 `watch{series, interval_ms}` 订阅
+- 宿主按节流推 delta（`kind:"data"`），`sampled` 类可丢
+- 大对象（preset bundle、配置全量）**按 key 增量拉**：`config.get{keys:[...]}`，不允许一次推几 MB
+- 变化点：切换预设、改参数、载入模型、开始/结束切片、设备状态变化，各有对应 series
+
+### 二进制：URL 化，不进 WS
+
+- 宿主侧 blob：宿主 loopback HTTP `GET /blob/<hash>`，op 里只放 `{url, hash}`
+- 插件侧 blob：插件自己起 HTTP 供宿主取资源（缩略图、WebView 静态文件）
+- 缓存按 content hash，相同内容不重复传
+- G-code、mesh、预览图一律走 blob，绝不塞进 WS 帧
+
+## 8. 背压与限流
+
+WS 发送队列不能无限增长。阈值到达时按语义分级：
+
+| 语义 | 处理 |
+| --- | --- |
+| `sampled` | 直接丢 |
+| `coalesced` | 只留最后一个值 |
+| `discrete` | 队列有界；溢出把该 panel 标 `stale`，由插件 resync |
+| `op` | 合并同类（多次 `set_value` 只留最后），超过阈值整批降级为 `snapshot` |
+
+两条死线：**永不阻塞 GUI 线程**；**永不无限堆积**。
+
+## 9. 线程模型
+
+| 线程 | 职责 | 禁止 |
+| --- | --- | --- |
+| GUI 主线程 | 造控件、绑事件、应用 op、弹对话框 | 同步等待 IPC |
+| 每插件 IO 线程 | WS 收发、seq 维护、合并与背压 | 触碰 wx 对象 |
+| 切片 worker | 业务 RPC（`slice.run` 等） | 回调 UI |
+
+- 插件调用只在切片 worker 上同步等待（与 `BackgroundSlicingProcess` 兼容），带超时
+- 插件崩溃：宿主把该位置替换为"插件已停止 / 重启"占位面板，重启后 `generation++` 并重放 `panel.create`
+- 卸载顺序：`ctrl.exit_gui` → 等待 IO 队列排空 → 关闭 WS → 等进程退出 → kill 兜底
+
+## 10. 多平台差异
+
+| 事项 | Windows | macOS | Linux (GTK) |
+| --- | --- | --- | --- |
+| WebView 后端 | WebView2 | WKWebView | WebKitGTK |
+| JS 桥 | `window.wx.postMessage`，复用 `PLUGIN_PAGE_BRIDGE_JS` 的"重试等 handler" | 同左 | 同左 |
+| 主线程约束 | wx 操作须在主线程 | **严格**：所有 wx 调用必须主线程 | 同 Windows |
+| 程序化 `SetValue` | 可能触发 `wxEVT_TEXT` | 会触发 | 会触发（回声抑制必须） |
+| 主题 | dark mode | 跟随系统外观 | GTK 主题 |
+| DPI | `wxEVT_DPI_CHANGED` | Retina scale | scale factor |
+
+原则：原生控件路径全走 wx 抽象，事件模型三平台一致；差异集中在 IME、主题、DPI 三处，均由宿主统一推送 `theme` op 抹平。WebView 路径的差异由 `PLUGIN_PAGE_BRIDGE_JS` 吸收。
+
+## 11. 安全与合规边界
+
+1. **插件零上游代码**：不 include 任何 `libslic3r/`、`slic3r/` 头，不链接主程序 dll/lib，不复制算法片段
+2. **不共享内存结构体**：只传 JSON 与 well-known 格式（3MF、G-code），大对象走文件/blob
+3. **不共享 wx 对象**：插件侧没有任何 wx 类型
+4. **独立分发**：插件独立安装包、独立版本号，不随主程序打包宿主二进制或源码
+5. **证据可查**：`dumpbin /imports` 看不到对方符号；插件仓库 grep 不到上游类型
+6. **一致性可追溯**：插件参与切片时，G-code 头部写入插件 id + 版本 + 内容哈希，产物可区分
+7. **最小暴露**：WS 只监听 `127.0.0.1`，token 一次性；插件默认无文件系统与网络权限，权限按需申请（沿用宿主的权限提示模型）
+
+## 12. 目录与构建
+
+```
+src/plugin_host/                 # 新代码全部在此，独立 static target
+  PluginProtocol.hpp/.cpp        # 帧定义、序列化、seq/gen
+  PluginProcess.cpp/.hpp         # 子进程拉起、握手、重启、退出
+  ProcessPluginsManager.cpp      # PluginsManager 的进程化实现
+  PluginUiHost.cpp/.hpp          # 位置注册表、XRC 实例化、通用事件绑定器
+  PluginOps.cpp/.hpp             # op 应用器
+  PluginBlobService.cpp/.hpp     # blob HTTP
+  CMakeLists.txt
+plugin_host/                     # 插件侧运行时可执行（可单独分发）
+  main.cpp, HostClient.cpp, ...
+docs/HLSD/plugin-process-ui-bridge.md
+```
+
+- 上游挂钩点只有两处：`GUI_App`（启动/关闭 `ProcessPluginsManager`）、`MainFrame`/`Plater`（注册窗口位置）
+- `ProcessPluginsManager` 与既有 `slicer_rpc` 共用 HTTP/token/发现文件的实现（抽一个小公共库，避免两份重复）
+
+## 13. 分阶段落地
+
+| 阶段 | 内容 | 验收 |
+| --- | --- | --- |
+| P0 | 纯业务：`ExecuteFunction` 走 JSON，禁指针/禁 `char*` 所有权；子进程拉起与握手 | 一个 `gcode.postprocess` 插件跑通，产物与无插件时一致（除标注行） |
+| P1 | 原生控件最小闭环：`panel.create(xrc)` + `discrete` 事件 + `set_value` + 回声抑制 | 一个面板带按钮和输入框，点按钮后插件回改文本 |
+| P2 | 状态与数据：`rev`/`conflict`/`state_hash`、虚拟列表分页、订阅通道 | 万行列表滚动不卡 UI；冲突有明确回调 |
+| P3 | WebView 页面 + JS 桥 + blob | 一个 WebView 插件面板正常收发 |
+| P4 | 主题/DPI/多语言、resync 全流程、崩溃占位与重启 | 三平台一致；杀进程后界面可恢复 |
+
+## 14. 已知代价
+
+1. **大表格滚动会有一帧空行**：虚拟列表 + 异步分页的必然结果，靠预取掩盖，不能消除
+2. **输入延迟不再为零**：本地先渲染、异步更正，插件卡住时用户会看到"输完又跳回去"；需配"插件无响应"角标
+3. **插件必须实现状态机**：不能像进程内插件那样随手改界面，得算补丁。复杂度从宿主推到插件，换来隔离
+4. **自绘控件受限**：`FarmPrinterImage` 这类自绘面板只能用位图槽位（宿主给 `wxStaticBitmap`，插件下发 PNG），复杂交互只能走 WebView
+
+## 15. 待定事项
+
+- OpenPlugin SDK 源托管：原 `gitee.com/goccoder/open-plugins` 已不可用，需迁到自有 GitHub 或 vendored 进 `deps_src`
+- 是否保留进程内插件路径（带 wx 控件的复杂插件）作为过渡，以及它是否属于"结合作品"需要法务口径确认
+- `SetParent` 嵌入原生窗口（Windows 专用）与"开源薄代理 GUI 库"两条备选路径暂不实现，仅在 P4 之后按需评估
