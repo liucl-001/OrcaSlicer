@@ -74,6 +74,9 @@ struct HostState {
     std::thread                       event_writer;
     bool                              event_stop = false;
 
+    std::mutex                plugin_event_mu;
+    std::deque<std::string>   plugin_events;
+
     // App state the plugins did not ask for. Polled through the registry (which hops to the UI
     // thread) and pushed out as events, so a plugin stays in step with the user without having to
     // poll the host itself — the alternative, every plugin polling, multiplies UI work by plugins.
@@ -163,6 +166,18 @@ struct HostState {
             events.push_back(PendingEvent{std::move(plugin_id), std::move(topic), std::move(payload)});
         }
         event_cv.notify_one();
+    }
+
+    // Events a plugin raised on its own initiative. Nothing in the app subscribes to them yet, so the
+    // log is the delivery, and the ring keeps the last few for whoever inspects a running instance.
+    void note_plugin_event(const std::string& plugin_id, const std::string& topic, const std::string& payload)
+    {
+        BOOST_LOG_TRIVIAL(info) << "[plugin_host] event from " << plugin_id << " " << topic << " "
+                                << (payload.size() > 200 ? payload.substr(0, 200) + "..." : payload);
+        std::lock_guard<std::mutex> lock(plugin_event_mu);
+        plugin_events.push_back(plugin_id + " " + topic + " " + payload);
+        while (plugin_events.size() > 32)
+            plugin_events.pop_front();
     }
 };
 
@@ -302,6 +317,10 @@ bool start()
     // plugin without a rebuild. ORCASLICER_PLUGIN_EXE stays as the one-plugin shortcut for tests and
     // for the very first run.
     s.plugins = std::make_unique<ph::PluginsHost>();
+    // Shared-mode plugins publish where they can be found, and every window of this app looks in the
+    // same place; keeping it under the data directory (not temp) is what lets a service survive a
+    // restart of one window and be picked up by the next.
+    s.plugins->set_endpoint_dir(std::filesystem::path(host_dir.string()));
 
     std::vector<ph::PluginEntry> entries;
     if (boost::filesystem::exists(manifest_path)) {
@@ -348,6 +367,14 @@ bool start()
         s.port.set_event_sink([&s](const std::string& plugin_id, const std::string& topic,
                                    const std::string& payload) {
             s.enqueue_event(plugin_id, topic, payload);
+        });
+
+        // Plugin -> host events: the app has no consumer for plugin-defined topics yet, so they go to
+        // the log (and the ring below) rather than back into enqueue_event, which is the host-to-plugin
+        // direction and would echo them straight back to every plugin.
+        s.plugins->set_event_handler([&s](const std::string& plugin_id, const std::string& topic,
+                                          const std::string& payload) {
+            s.note_plugin_event(plugin_id, topic, payload);
         });
 
         s.plugins->start_all();
