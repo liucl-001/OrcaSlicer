@@ -572,6 +572,26 @@ open-plugins/plugins_process/     # 独立 static 库，不含 wx / plugins_base
 | P3 | WebView 页面 + JS 桥 + blob | 一个 WebView 插件面板正常收发 |
 | P4 | 主题/DPI/多语言、resync 全流程、崩溃占位与重启 | 三平台一致；杀进程后界面可恢复 |
 
+## 13. 共享模式：一份插件进程服务多个窗口
+
+派生品要同时开多个窗口，而插件进程（模型加载、缓存、业务状态）不该按窗口复制。所以拓扑反过来：**插件是服务端，宿主是客户端**。
+
+| 环节 | 做法 |
+| --- | --- |
+| 端点发现 | 服务写 `<插件目录>/<id>.endpoint.json`（`host`/`port`/`token`/`pid`/`started_ms`），先写 `.tmp` 再 rename，避免宿主读到半截文件。目录取数据目录下的 `plugin_host`，所有窗口看同一处，因此也允许"上一个窗口留下的服务被下一个窗口继续用" |
+| 传输 | 回环 TCP。命名管道/UDS 更"硬"，但多平台一致性与实现成本上不如 TCP 直接；端口只绑 `127.0.0.1` |
+| 第二个服务 | 读到端点后先 `probe`（连上发 `hello{role:"probe"}` 等 `hello.ack`）：有人应答就说明已有服务，直接返回退出码 3，宿主转为 attach。**判据只看"有没有人应答"，不看 token** —— token 每进程一份，拿它比对必然不等，会把活端点误判成陈旧端点 |
+| 端口独占 | Windows 上必须 `SO_EXCLUSIVEADDRUSE`；`SO_REUSEADDR` 会让两个活着的服务绑同一端口 |
+| 生命周期 | 从未有人连且超 `startup_attach_window_ms` → 退出；曾有人连、现在为空且超 `detach_grace_ms` → 退出；有连接但全空闲超 `idle_exit_s` → 退出。`ctrl{evt:"shutdown"}` 只在自己是最后一个客户端时生效 |
+| 心跳 | 服务端 ping、宿主 pong。宿主丢 pong 的后果不是"慢"，而是空闲窗口被判死、无限重连，所以这条必须有测试钉住 |
+| 交握竞态 | 交握在独立线程里做，在它落进客户端表之前，服务看到的"空"是假象；交握进行中不做过期判定 |
+| 退出清理 | 只删"pid 与 token 都还是自己"的端点文件，否则会删掉接管者的文件，把准备连上的宿主晾在外面 |
+| 崩溃半径 | 服务进程死掉，所有窗口同时失去插件；宿主各自重连，先连上的那个重新拉起服务。这是共享换来的代价 |
+
+适配层只需两件事：把端点目录指到数据目录下的 `plugin_host`，把插件集合级事件（`set_event_handler`，带来源 plugin id）接到宿主侧。清单里给条目加 `"mode":"shared"` 即走这条路，缺省仍是每窗口一份的 local 模式。
+
+实测（两窗口 + 一个 `chaos_service`）：窗口 A 拉起服务、attach；窗口 B attach 到同一个 pid（服务记 `2 attached`）；关 A 得到 `host detached`、服务继续为 B 服务；关 B 后 2s 服务自行退出并删除端点文件。
+
 ## 14. 已知代价
 
 1. **大表格滚动会有一帧空行**：虚拟列表 + 异步分页的必然结果，靠预取掩盖，不能消除
@@ -581,6 +601,10 @@ open-plugins/plugins_process/     # 独立 static 库，不含 wx / plugins_base
 
 ## 15. 待定事项
 
+- 共享模式下 `SettingsStore` 仍是"每个宿主各写一份"：服务单写，或文件锁 + 原子写，二者取其一（未做）
+- 插件自定义 topic 的宿主侧消费者还没有：当前只把事件带来源记进日志和小环形缓冲；等有真实业务事件再定投递面
+- 端点选址（回环 TCP + `<id>.endpoint.json`）是实现时定的，若改用命名管道/UDS 需先定多平台方案
+- Windows 上 `SO_EXCLUSIVEADDRUSE` 使端口在 TIME_WAIT 内不能重绑：服务重启会换端口，端点文件随之更新，宿主读文件所以不受影响——这是有意的取舍
 - OpenPlugin SDK 源托管：`gitee.com/goccoder/open-plugins` 仍可用（本仓库按 commit pin），迁到 GitHub 尚未做完
 - 能力缺口：`command.ui.panel.show`（模态/非模态面板）、`command.ui.preferences.*`、WebView 页、`command.download.*`、`command.plugin.*`、`events.subscribe/unsubscribe` 仍是显式 `kErrNotImplemented`，各自缺什么写在返回值里；`rev`/冲突/`state_hash` 未做，当前状态推送是一次性的"变了就广播"
 - 是否保留进程内插件路径（带 wx 控件的复杂插件）作为过渡，以及它是否属于"结合作品"需要法务口径确认
