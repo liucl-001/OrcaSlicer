@@ -103,6 +103,8 @@ public:
             return model_info(params);
         if (method == "preset.list")
             return preset_list(params);
+        if (method == "preset.set")
+            return preset_set(params);
         if (method == "slice.run")
             return slice_run(params);
         if (method == "slice.status")
@@ -173,7 +175,14 @@ private:
 
     json preset_list(const json &params)
     {
-        const std::string kind = params.value("type", std::string("all"));
+        std::string kind = params.value("type", std::string("all"));
+        // Accept both the singular schema value and the plural result key.
+        if (kind == "printers")
+            kind = "printer";
+        else if (kind == "processes")
+            kind = "process";
+        else if (kind == "filaments")
+            kind = "filament";
         return run_on_main([kind]() -> json {
             PresetBundle *bundle = wxGetApp().preset_bundle;
             if (bundle == nullptr)
@@ -186,6 +195,102 @@ private:
                 out["processes"] = collect_presets(bundle->prints);
             if (kind == "all" || kind == "filament")
                 out["filaments"] = collect_presets(bundle->filaments);
+            return out;
+        });
+    }
+
+    // Switches the selected printer/process/filament presets the way the
+    // dropdowns do, then applies them to the plater. A single 'filament' name
+    // goes to every extruder, a list is assigned extruder by extruder.
+    json preset_set(const json &params)
+    {
+        return run_on_main([params]() -> json {
+            PresetBundle *bundle = wxGetApp().preset_bundle;
+            if (bundle == nullptr)
+                throw RpcError(-32002, "preset bundle is not loaded");
+
+            // Validate up front: select_preset_by_name() silently falls back to
+            // the first visible preset when the name is unknown.
+            auto require = [](PresetCollection &collection, const std::string &name, const char *kind) {
+                if (collection.find_preset(name) == nullptr)
+                    throw RpcError(-32008, std::string("unknown ") + kind + " preset: " + name);
+            };
+
+            std::string              printer;
+            std::string              process;
+            std::vector<std::string> filaments;
+
+            if (params.contains("printer")) {
+                if (!params.at("printer").is_string())
+                    throw RpcError(-32602, "'printer' must be a string");
+                printer = params.at("printer").get<std::string>();
+                require(bundle->printers, printer, "printer");
+            }
+            if (params.contains("process")) {
+                if (!params.at("process").is_string())
+                    throw RpcError(-32602, "'process' must be a string");
+                process = params.at("process").get<std::string>();
+                require(bundle->prints, process, "process");
+            }
+            if (params.contains("filament")) {
+                if (const json &value = params.at("filament"); value.is_string()) {
+                    filaments.push_back(value.get<std::string>());
+                } else if (value.is_array()) {
+                    for (const json &item : value) {
+                        if (!item.is_string())
+                            throw RpcError(-32602, "'filament' must be a string or an array of strings");
+                        filaments.push_back(item.get<std::string>());
+                    }
+                } else {
+                    throw RpcError(-32602, "'filament' must be a string or an array of strings");
+                }
+                for (const std::string &name : filaments)
+                    require(bundle->filaments, name, "filament");
+            }
+
+            if (!printer.empty())
+                bundle->printers.select_preset_by_name(printer, true);
+            if (!process.empty())
+                bundle->prints.select_preset_by_name(process, true);
+            if (!filaments.empty()) {
+                if (filaments.size() == 1) {
+                    if (bundle->filament_presets.empty())
+                        bundle->filament_presets.emplace_back();
+                    for (std::string &slot : bundle->filament_presets)
+                        slot = filaments.front();
+                } else {
+                    for (size_t i = 0; i < filaments.size(); ++i) {
+                        if (i < bundle->filament_presets.size())
+                            bundle->filament_presets[i] = filaments[i];
+                        else
+                            bundle->filament_presets.push_back(filaments[i]);
+                    }
+                }
+            }
+
+            // Push the new selection into the plater, like the preset dropdowns do.
+            wxGetApp().load_current_presets();
+
+            json actual_filaments = json::array();
+            for (const std::string &name : bundle->filament_presets)
+                actual_filaments.push_back(name);
+
+            // The GUI overrides a selection that is incompatible with the rest
+            // of the configuration, so report what actually ended up selected.
+            const std::string actual_printer = bundle->printers.get_selected_preset_name();
+            const std::string actual_process = bundle->prints.get_selected_preset_name();
+            bool              applied        = printer.empty() || actual_printer == printer;
+            applied = applied && (process.empty() || actual_process == process);
+            applied = applied && (filaments.empty() || (actual_filaments.size() > 0 && actual_filaments[0] == filaments.front()));
+
+            json out{
+                {"printer", actual_printer},
+                {"process", actual_process},
+                {"filaments", std::move(actual_filaments)},
+                {"applied", applied},
+            };
+            if (!applied)
+                out["requested"] = json{{"printer", printer}, {"process", process}, {"filaments", filaments}};
             return out;
         });
     }

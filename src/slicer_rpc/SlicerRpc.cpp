@@ -270,6 +270,22 @@ json mcp_tools_list()
            {{"type", {{"type", "string"}, {"enum", json::array({"all", "printer", "process", "filament"})}}}}}}},
     });
     tools.push_back(json{
+        {"name", "preset_set"},
+        {"description",
+         "Select printer/process/filament presets by name, then apply them to the plater. A single "
+         "'filament' name is used for every extruder; an array is assigned extruder by extruder."},
+        {"inputSchema",
+         {{"type", "object"},
+          {"properties",
+           {{"printer", {{"type", "string"}, {"description", "Printer preset name."}}},
+            {"process", {{"type", "string"}, {"description", "Print/process preset name."}}},
+            {"filament",
+             {{"type", "array"},
+              {"items", {{"type", "string"}}},
+              {"description", "Filament preset name(s), one per extruder."}}}}},
+          {"required", json::array()}}},
+    });
+    tools.push_back(json{
         {"name", "slice_run"},
         {"description",
          "Slice the current plate(s) through the plater's background process and write G-code to "
