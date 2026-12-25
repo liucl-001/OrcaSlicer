@@ -34,6 +34,47 @@
 2. `AnycubicContext::StartDownload(url, callback, ctx)` 把**函数指针 + 上下文指针**当参数传进插件做回调 —— 最典型的进程内耦合
 3. 现有静态插件（`plugins_list.cpp` 那批）直接 `#include <slic3r/GUI/Plater.hpp>` 并调 `wxGetApp().plater()` —— 它们**不是**要被替换的过渡物，而是业务插件赖以干活的能力层（见 §3.1）。需要改的是它们的**对外形态**（从进程内 `ExecuteFunction` 变成宿主 API），不是它们的归属
 
+## 2.1 框架保留与替换清单（框架不废弃）
+
+进程化不是把 OpenPlugin 框架扔掉，而是把它从"一个实现"升级为"一套接口、两个实现"。证据是现成的：`AnycubicContext.cpp` 里已经有 `EmptyPM` 作为 `PluginsManager` 的第二个实现（空实现），说明接口抽象本来就成立，再加一个进程实现是同一件事。
+
+| 层 | 内容 | 处置 |
+| --- | --- | --- |
+| **接口定义** | `plugins.hxx`：`Plugin`/`PluginBase`/`PluginHost`/`PluginRouter`/`RequestHandler`；`plugins_manager.hxx`：`PluginsManager`/`PMConfig`/`EventType`/`CreateWebView_t`/`SetupPM`/`GetPluginsPackageInfo` | **一字不改**。这是能力契约，进程内外共用 |
+| **调用形状** | `funcation.hxx` 的 `make_call`/`dispatch_call`（按名字 + 序列化流调用）、`plugins_stream.hxx` 的 `IStream`/`OStream`（内存字节缓冲） | **保留**。WS 帧本来就是字节缓冲，`IStream/OStream` 可直接做线上载体 |
+| **序列化** | `pack.hxx` 里 iguana 的 JSON 分支（可反射结构体、容器） | **保留**。删掉的只有 pointer / 裸 POD / `char*` 所有权三个分支 |
+| **模板机制** | `function_traits.hxx`、`tuple_foreach.hxx`、`plugins_base_export.hxx` | **保留** |
+| **打包与校验** | `plugins_manager/detail/package.cpp/.hxx`（解包、`PluginsPackageInfo{version, build_time, name, md5}`、visitor 白名单） | **保留**，进程外插件仍用同一份包格式 |
+| **宿主侧机制** | `PluginsManagerImpl` 的 `widgets_` 位置表、`watchers_`、`CreatePanel(position, xrcName, xrc)`、`fs_handler_`（内存 XRC 虚拟文件系统）、`translations_loader_`、`GetValue/SetValue/GetEncryptValue` | **保留并提成宿主侧共用基类**，两个实现都继承 |
+| **路由** | `detail/router.cpp` 的 `EventRouter` | **保留**：进程内实现直接用；进程外实现由子进程内的同一份 `EventRouter` 承载 |
+| **插件侧 SDK** | `plugins_sdk/event/*`（`plugin_event`、`cloud_event`、`mach_mqtt_event`、`plugin_custom_event`）、`plugins_sdk/webview/*`（router、rc_handler、api_handler、`script_format`）、`plugins_sdk/communication/widget_types.hxx`（568 行控件类型描述） | **保留**。`widget_types` 正好是 §6 声明式 op 的类型底子 |
+| **基础设施** | `utility/`、`easy_log/`、`instrument/`、`3rdparty/`、`WebView/`、i18n 加载 | **保留** |
+| **装载层** | `LibraryBase` + dlopen + `plugins_list.cpp` 的静态列表 + `create_library_t` | **保留给进程内插件**（能力层），进程外新增 `ProcessLibrary`（子进程句柄）。`PLUGINS_LIST` 宏在子进程里照用——静态插件集编进 `plugin_host` 即可 |
+| **`ExecuteFunction` 内部** | 直接调 `EventRouter` | **替换为传输**：进程内直调；进程外把字节写进 WS |
+| **`pack.hxx` 危险分支** | pointer / POD / `char*` | **删除**（跨进程不成立） |
+
+### 两种模式并存
+
+插件清单里声明 `mode: inproc | process`：
+
+- `inproc`：走现有 `PluginsManagerImpl`，用于**能力层**（`app`/`utility`/`info_manage`/… 共 11 个静态插件）与需要原生 wx 控件的复杂插件
+- `process`：走新的 `PluginProcessManagerImpl`，用于**闭源业务插件**
+
+`SetupPM` 签名不变（或在 `PMConfig` 里指定模式），按清单分发到对应实现。`AddStaticPlugins` 只对 `inproc` 有意义；`process` 一侧由包清单驱动。
+
+### 插件代码需要改的只有一层
+
+框架保留的前提下，插件里必须改的是**对 wx 对象的直连**：`panel->Bind(...)`、`wxWindow::GetValue()`、`GetFocus()`、直接 `wxGetApp().plater()`。替代品框架里都有：
+
+| 现在 | 进程外改为 |
+| --- | --- |
+| `host->CreatePanel(position, xrcName, xrc)` 后 `panel->Bind(wxEVT_BUTTON, …)` | `host->CreatePanel(...)` 照旧造面板，事件由宿主按 §5 映射表自动上报，插件收 `{panel, ctrl, evt, value}` |
+| `ctrl->GetValue()` / `SetValue()` | 插件侧持模型（§3 权责），值由自己维护；需要回填用 `set_value` op |
+| `wxGetApp().plater()->xxx()` | `host.command.invoke` / `host.data.get/set`（§3.1） |
+| `PluginHost::WatchWindow(position, ctx, callback)` | 保留：回调改为收到窗口创建/销毁通知后发 `panel.create` |
+
+也就是说：**框架、包格式、生命周期、路由、XRC 控件工厂、i18n、WebView 桥全部复用，插件只把"伸手摸控件"改成"声明 + 收事件"。**
+
 ## 3. 总体架构与权责划分
 
 ```
