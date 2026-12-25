@@ -1,0 +1,254 @@
+#include "slicer_rpc/SlicerRpcHost.hpp"
+
+// The wx headers below need the Win32 declarations first; the GUI target gets
+// these through its precompiled header, this library does not.
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <commctrl.h>
+#endif
+
+#include <chrono>
+#include <functional>
+#include <future>
+#include <memory>
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include <wx/app.h>
+#include <wx/event.h>
+#include <wx/thread.h>
+
+#include <boost/filesystem.hpp>
+#include <boost/log/trivial.hpp>
+
+#include "libslic3r/Model.hpp"
+#include "libslic3r/Preset.hpp"
+#include "libslic3r/PresetBundle.hpp"
+#include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/PartPlate.hpp"
+#include "slic3r/GUI/Plater.hpp"
+
+namespace Slic3r {
+namespace GUI {
+
+namespace {
+
+using json = nlohmann::json;
+
+constexpr int DEFAULT_SLICE_TIMEOUT_S = 1800;
+
+// Runs fn on the GUI thread and returns its result. Safe to call from an HTTP
+// worker thread: wxTheApp->CallAfter queues the call onto the main loop, and
+// exceptions (including RpcError) are rethrown in the caller.
+template<typename Fn>
+auto run_on_main(Fn &&fn) -> decltype(fn())
+{
+    using R = decltype(fn());
+    if (wxTheApp == nullptr || wxIsMainThread())
+        return fn();
+
+    auto task    = std::make_shared<std::function<R()>>(std::forward<Fn>(fn));
+    auto promise = std::make_shared<std::promise<R>>();
+    auto future  = promise->get_future();
+    wxTheApp->CallAfter([task, promise]() {
+        try {
+            if constexpr (std::is_void_v<R>) {
+                (*task)();
+                promise->set_value();
+            } else {
+                promise->set_value((*task)());
+            }
+        } catch (...) {
+            promise->set_exception(std::current_exception());
+        }
+    });
+    return future.get();
+}
+
+Plater *require_plater()
+{
+    Plater *plater = wxGetApp().plater();
+    if (plater == nullptr)
+        throw RpcError(-32001, "plater is not available yet");
+    return plater;
+}
+
+json collect_presets(const PresetCollection &collection)
+{
+    json out = json::array();
+    for (const Preset &preset : collection.get_presets())
+        out.push_back(json{{"name", preset.name}, {"system", preset.is_system}});
+    return out;
+}
+
+} // namespace
+
+class SlicerRpcHostGui : public SlicerRpcHost
+{
+public:
+    json call_method(const std::string &method, const json &params) override
+    {
+        if (method == "model.load")
+            return model_load(params);
+        if (method == "model.info")
+            return model_info(params);
+        if (method == "preset.list")
+            return preset_list(params);
+        if (method == "slice.run")
+            return slice_run(params);
+        if (method == "slice.status")
+            return slice_status(params);
+        throw RpcError(-32601, "unknown method: " + method);
+    }
+
+private:
+    json model_load(const json &params)
+    {
+        std::vector<std::string> paths;
+        if (params.contains("path") && params.at("path").is_string())
+            paths.push_back(params.at("path").get<std::string>());
+        if (params.contains("paths") && params.at("paths").is_array())
+            for (const auto &item : params.at("paths"))
+                if (item.is_string())
+                    paths.push_back(item.get<std::string>());
+        if (paths.empty())
+            throw RpcError(-32602, "model.load needs 'path' or 'paths'");
+
+        for (const std::string &path : paths) {
+            if (!boost::filesystem::exists(path))
+                throw RpcError(-32602, "no such file: " + path);
+        }
+
+        return run_on_main([paths]() -> json {
+            Plater *plater = require_plater();
+            // Same as File > New Project, then import like the user would.
+            plater->new_project(true, true);
+
+            std::vector<boost::filesystem::path> files;
+            files.reserve(paths.size());
+            for (const std::string &path : paths)
+                files.emplace_back(path);
+
+            const std::vector<size_t> plate_indices = plater->load_files(files);
+
+            json objects = json::array();
+            for (const ModelObject *object : plater->model().objects)
+                objects.push_back(object->name);
+
+            return json{
+                {"files", files.size()},
+                {"plates_loaded", plate_indices.size()},
+                {"objects", std::move(objects)},
+                {"plates", plater->get_partplate_list().get_plate_count()},
+            };
+        });
+    }
+
+    json model_info(const json &params)
+    {
+        (void)params;
+        return run_on_main([]() -> json {
+            Plater *plater  = require_plater();
+            json    objects = json::array();
+            for (const ModelObject *object : plater->model().objects)
+                objects.push_back(object->name);
+
+            return json{
+                {"objects", std::move(objects)},
+                {"plates", plater->get_partplate_list().get_plate_count()},
+                {"export_scheduled", plater->is_export_gcode_scheduled()},
+                {"project_file", plater->get_project_filename().ToStdString()},
+            };
+        });
+    }
+
+    json preset_list(const json &params)
+    {
+        const std::string kind = params.value("type", std::string("all"));
+        return run_on_main([kind]() -> json {
+            PresetBundle *bundle = wxGetApp().preset_bundle;
+            if (bundle == nullptr)
+                throw RpcError(-32002, "preset bundle is not loaded");
+
+            json out = json::object();
+            if (kind == "all" || kind == "printer")
+                out["printers"] = collect_presets(bundle->printers);
+            if (kind == "all" || kind == "process")
+                out["processes"] = collect_presets(bundle->prints);
+            if (kind == "all" || kind == "filament")
+                out["filaments"] = collect_presets(bundle->filaments);
+            return out;
+        });
+    }
+
+    json slice_run(const json &params)
+    {
+        const std::string output    = params.value("output", std::string());
+        const int         timeout_s = params.value("timeout_s", DEFAULT_SLICE_TIMEOUT_S);
+        if (output.empty())
+            throw RpcError(-32602, "slice.run needs 'output' (path of the G-code to write)");
+
+        run_on_main([this, output]() {
+            Plater *plater = require_plater();
+            if (plater->model().objects.empty())
+                throw RpcError(-32003, "no model loaded");
+            if (plater->is_export_gcode_scheduled())
+                throw RpcError(-32004, "another export is already scheduled");
+            if (!plater->export_gcode_to_file(output, true))
+                throw RpcError(-32005, "cannot start the export");
+        });
+
+        // The export runs on the slicing background thread and reports back to
+        // the GUI thread; poll the plater instead of listening for its event,
+        // which is defined inside Plater.cpp and not exported across modules.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_s);
+        bool       started  = false;
+        for (;;) {
+            const bool scheduled = run_on_main([]() -> bool {
+                Plater *plater = require_plater();
+                return plater->is_export_gcode_scheduled();
+            });
+            started = started || scheduled;
+            if (started && !scheduled)
+                break;
+            if (std::chrono::steady_clock::now() >= deadline)
+                throw RpcError(-32006, "slice did not finish within " + std::to_string(timeout_s) + "s");
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+
+        json                     out{{"gcode", output}};
+        boost::system::error_code ec;
+        const boost::uintmax_t    size = boost::filesystem::file_size(output, ec);
+        if (ec)
+            throw RpcError(-32007, "the export finished but no G-code was written to " + output);
+        out["exists"] = true;
+        out["size"]   = size;
+        return out;
+    }
+
+    json slice_status(const json &params)
+    {
+        (void)params;
+        return run_on_main([]() -> json {
+            Plater *plater = require_plater();
+            return json{{"export_scheduled", plater->is_export_gcode_scheduled()}};
+        });
+    }
+};
+
+std::unique_ptr<SlicerRpcHost> create_gui_rpc_host()
+{
+    return std::make_unique<SlicerRpcHostGui>();
+}
+
+} // namespace GUI
+} // namespace Slic3r

@@ -7606,6 +7606,8 @@ struct Plater::priv
     }
     void export_gcode(fs::path output_path, bool output_path_on_removable_media);
     void export_gcode(fs::path output_path, bool output_path_on_removable_media, PrintHostJob upload_job);
+    // Scripted exports must not block on the post-slicing warnings dialog.
+    void set_show_warning_dialog(bool show) { show_warning_dialog = show; }
 
     void reload_from_disk();
     bool replace_volume_with_stl(int object_idx, int volume_idx, const fs::path& new_path, const std::string& snapshot = "");
@@ -19628,6 +19630,24 @@ void Plater::export_gcode(bool prefer_removable)
         } catch (...) {}
 
     }
+}
+
+bool Plater::export_gcode_to_file(const std::string &output_path, bool silence_warnings)
+{
+    if (p == nullptr || p->model.objects.empty())
+        return false;
+    if (output_path.empty())
+        return false;
+    if (p->background_process.is_export_scheduled())
+        return false;
+
+    p->export_gcode(fs::path(output_path), false);
+    // priv::export_gcode re-enables the warnings dialog. The warnings are
+    // evaluated when the slicing finishes, so clearing the flag afterwards is
+    // enough to keep a scripted export from blocking on a modal dialog.
+    if (silence_warnings)
+        p->set_show_warning_dialog(false);
+    return true;
 }
 
 void Plater::send_to_printer(bool isall)

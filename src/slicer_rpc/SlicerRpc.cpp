@@ -1,5 +1,6 @@
 #include "slicer_rpc/SlicerRpc.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -21,6 +22,7 @@
 
 #include "libslic3r/Utils.hpp"
 #include "libslic3r_version.h"
+#include "slicer_rpc/SlicerRpcHost.hpp"
 
 #ifdef _WIN32
 #include <process.h>
@@ -61,18 +63,8 @@ std::string make_token()
     return out;
 }
 
-// Raised by method handlers so JSON-RPC gets a proper error object.
-class MethodError : public std::exception
-{
-public:
-    MethodError(int code, std::string message) : m_code(code), m_message(std::move(message)) {}
-    const char *what() const noexcept override { return m_message.c_str(); }
-    int         code() const { return m_code; }
-
-private:
-    int         m_code;
-    std::string m_message;
-};
+// Raised by method handlers so JSON-RPC gets a proper error object. RpcError
+// is shared with the GUI host implementation.
 
 bool write_discovery_file(unsigned short port, const std::string &token)
 {
@@ -107,10 +99,8 @@ bool write_discovery_file(unsigned short port, const std::string &token)
 // wxTheApp and wait on a future; they are added in later phases.
 // ---------------------------------------------------------------------------
 
-json dispatch_method(const std::string &method, const json &params)
+json dispatch_method(SlicerRpcHost &host, const std::string &method, const json &params)
 {
-    (void)params;
-
     if (method == "ping")
         return json{{"ok", true}, {"app", "OrcaSlicer"}, {"version", SLIC3R_VERSION}};
 
@@ -126,7 +116,8 @@ json dispatch_method(const std::string &method, const json &params)
     if (method == "echo")
         return params;
 
-    throw MethodError(-32601, "unknown method: " + method);
+    // Everything else is executed against the running GUI instance.
+    return host.call_method(method, params);
 }
 
 json jsonrpc_success(const json &id, json result)
@@ -140,7 +131,7 @@ json jsonrpc_failure(const json &id, int code, const std::string &message)
 }
 
 // Returns an empty optional when the request is a notification.
-bool handle_jsonrpc_single(const json &request, json &response)
+bool handle_jsonrpc_single(SlicerRpcHost &host, const json &request, json &response)
 {
     const json id = request.contains("id") ? request.at("id") : json();
     if (!request.is_object())
@@ -157,13 +148,13 @@ bool handle_jsonrpc_single(const json &request, json &response)
     const json        params = request.contains("params") ? request.at("params") : json::object();
 
     try {
-        json result = dispatch_method(method, params);
+        json result = dispatch_method(host, method, params);
         if (request.contains("id")) {
             response = jsonrpc_success(id, std::move(result));
             return true;
         }
         return false; // notification: no response
-    } catch (const MethodError &e) {
+    } catch (const RpcError &e) {
         if (request.contains("id")) {
             response = jsonrpc_failure(id, e.code(), e.what());
             return true;
@@ -185,7 +176,7 @@ struct RpcPayloadResult
     bool        has_body{false};
 };
 
-RpcPayloadResult handle_jsonrpc_payload(const std::string &raw)
+RpcPayloadResult handle_jsonrpc_payload(SlicerRpcHost &host, const std::string &raw)
 {
     json request;
     try {
@@ -201,7 +192,7 @@ RpcPayloadResult handle_jsonrpc_payload(const std::string &raw)
         json out = json::array();
         for (const auto &item : request) {
             json response;
-            if (handle_jsonrpc_single(item, response))
+            if (handle_jsonrpc_single(host, item, response))
                 out.push_back(std::move(response));
         }
         if (out.empty())
@@ -210,7 +201,7 @@ RpcPayloadResult handle_jsonrpc_payload(const std::string &raw)
     }
 
     json response;
-    if (!handle_jsonrpc_single(request, response))
+    if (!handle_jsonrpc_single(host, request, response))
         return {204, std::string(), false};
     return {200, response.dump(), true};
 }
@@ -253,28 +244,71 @@ json mcp_tools_list()
         {"description", "Health check. Returns ok=true when the slicer endpoint is alive."},
         {"inputSchema", {{"type", "object"}, {"properties", json::object()}}},
     });
+    tools.push_back(json{
+        {"name", "model_load"},
+        {"description",
+         "Replace the current project with the given model files (stl/obj/3mf/step). Uses the same "
+         "load path as File > Open, including the configuration stored in a 3mf."},
+        {"inputSchema",
+         {{"type", "object"},
+          {"properties",
+           {{"path", {{"type", "string"}, {"description", "Single file to load."}}},
+            {"paths", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Files to load together."}}}}},
+          {"required", json::array()}}},
+    });
+    tools.push_back(json{
+        {"name", "model_info"},
+        {"description", "List the objects and plates currently loaded in the plater."},
+        {"inputSchema", {{"type", "object"}, {"properties", json::object()}}},
+    });
+    tools.push_back(json{
+        {"name", "preset_list"},
+        {"description", "List presets available from the loaded vendor bundle (printer/process/filament)."},
+        {"inputSchema",
+         {{"type", "object"},
+          {"properties",
+           {{"type", {{"type", "string"}, {"enum", json::array({"all", "printer", "process", "filament"})}}}}}}},
+    });
+    tools.push_back(json{
+        {"name", "slice_run"},
+        {"description",
+         "Slice the current plate(s) through the plater's background process and write G-code to "
+         "'output'. Blocks until the G-code is written. Returns the path, existence and size."},
+        {"inputSchema",
+         {{"type", "object"},
+          {"properties",
+           {{"output", {{"type", "string"}, {"description", "Absolute path of the .gcode file to write."}}},
+            {"timeout_s", {{"type", "integer"}, {"description", "Give up after this many seconds (default 1800)."}}}}},
+          {"required", json::array({"output"})}}},
+    });
+    tools.push_back(json{
+        {"name", "slice_status"},
+        {"description", "Report whether an export/slicing job is currently scheduled."},
+        {"inputSchema", {{"type", "object"}, {"properties", json::object()}}},
+    });
 
     return json{{"tools", std::move(tools)}};
 }
 
-json mcp_tools_call(const json &params)
+json mcp_tools_call(SlicerRpcHost &host, const json &params)
 {
     const std::string name = params.is_object() && params.contains("name") && params.at("name").is_string()
                                  ? params.at("name").get<std::string>()
                                  : std::string();
     const json args = params.is_object() && params.contains("arguments") ? params.at("arguments") : json::object();
 
-    // MCP tool names mirror internal method names, with server_info mapped to
-    // the internal dotted form.
-    const std::string method = name == "server_info" ? "server.info" : name;
+    // MCP tool names are the JSON-RPC method names with dots replaced by
+    // underscores; the one exception is server_info/server.info.
+    std::string method = name == "server_info" ? std::string("server.info") : name;
+    std::replace(method.begin(), method.end(), '_', '.');
 
     try {
-        json result = dispatch_method(method, args);
+        json result = dispatch_method(host, method, args);
         return json{
             {"content", json::array({{{"type", "text"}, {"text", result.dump()}}})},
             {"isError", false},
         };
-    } catch (const MethodError &e) {
+    } catch (const RpcError &e) {
         return json{
             {"content", json::array({{{"type", "text"}, {"text", e.what()}}})},
             {"isError", true},
@@ -287,7 +321,7 @@ json mcp_tools_call(const json &params)
     }
 }
 
-RpcPayloadResult handle_mcp_payload(const std::string &raw)
+RpcPayloadResult handle_mcp_payload(SlicerRpcHost &host, const std::string &raw)
 {
     json request;
     try {
@@ -317,7 +351,7 @@ RpcPayloadResult handle_mcp_payload(const std::string &raw)
         else if (method == "tools/list")
             result = mcp_tools_list();
         else if (method == "tools/call")
-            result = mcp_tools_call(params);
+            result = mcp_tools_call(host, params);
         else
             return {200, jsonrpc_failure(id, -32601, "unknown method: " + method).dump(), true};
 
@@ -378,7 +412,8 @@ std::string request_path(const http::request<http::string_body> &req)
     return target;
 }
 
-http::response<http::string_body> handle_request(const http::request<http::string_body> &req, const std::string &token)
+http::response<http::string_body> handle_request(const http::request<http::string_body> &req, const std::string &token,
+                                                 SlicerRpcHost &host)
 {
     const unsigned version    = req.version();
     const bool     keep_alive = req.keep_alive();
@@ -393,7 +428,8 @@ http::response<http::string_body> handle_request(const http::request<http::strin
     if (req.method() != http::verb::post)
         return make_response(http::status::method_not_allowed, R"({"error":"use POST"})", version, keep_alive);
 
-    const RpcPayloadResult payload = path == "/rpc" ? handle_jsonrpc_payload(req.body()) : handle_mcp_payload(req.body());
+    const RpcPayloadResult payload =
+        path == "/rpc" ? handle_jsonrpc_payload(host, req.body()) : handle_mcp_payload(host, req.body());
 
     if (!payload.has_body)
         return make_response(static_cast<http::status>(payload.http_status), std::string(), version, keep_alive);
@@ -411,6 +447,8 @@ struct SlicerRpcServer::Impl
     std::string    token;
     unsigned short port_requested{DEFAULT_RPC_PORT};
     unsigned short port_actual{0};
+
+    std::unique_ptr<SlicerRpcHost> host;
 
     net::io_context               ioc;
     std::unique_ptr<tcp::acceptor> acceptor;
@@ -435,7 +473,7 @@ void SlicerRpcServer::Impl::serve(tcp::socket sock)
         if (ec)
             break;
 
-        http::response<http::string_body> res = handle_request(req, token);
+        http::response<http::string_body> res = handle_request(req, token, *host);
         const bool close_after = res.need_eof();
         http::write(sock, res, ec);
         if (ec || close_after)
@@ -484,6 +522,13 @@ bool SlicerRpcServer::start()
     }
 
     impl.token = make_token();
+    // The host binds to the plater, so it has to be created on the GUI thread
+    // (start() is called from GUI_App::on_init_inner and OnExit).
+    impl.host = create_gui_rpc_host();
+    if (!impl.host) {
+        BOOST_LOG_TRIVIAL(error) << "SlicerRpc: cannot create the GUI method host";
+        return false;
+    }
 
     boost::system::error_code ec;
     impl.acceptor = std::make_unique<tcp::acceptor>(impl.ioc);
@@ -537,6 +582,9 @@ void SlicerRpcServer::stop()
     if (impl.accept_thread.joinable() && impl.accept_thread.get_id() != std::this_thread::get_id())
         impl.accept_thread.join();
     impl.acceptor.reset();
+    // Destroy the host on the GUI thread so the plater does not keep a
+    // dangling event handler.
+    impl.host.reset();
     BOOST_LOG_TRIVIAL(info) << "SlicerRpc: stopped";
 }
 

@@ -575,6 +575,10 @@ public:
 
     void send_to_printer(bool isall = false);
     void export_gcode(bool prefer_removable);
+    // Exports the current plate(s) to output_path without showing the save
+    // dialog, so scripted callers can drive the same slicing path as the GUI.
+    // Returns false when the export cannot be started.
+    bool export_gcode_to_file(const std::string &output_path, bool silence_warnings = true);
     void export_gcode_3mf(bool export_all = false);
     void send_gcode_finish(wxString name);
     void export_core_3mf();

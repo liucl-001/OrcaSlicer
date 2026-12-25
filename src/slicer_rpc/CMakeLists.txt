@@ -9,6 +9,8 @@
 add_library(slicer_rpc STATIC
     SlicerRpc.hpp
     SlicerRpc.cpp
+    SlicerRpcHost.hpp
+    RpcHostGui.cpp
 )
 
 # libslic3r_gui references SlicerRpcServer but does not depend on this library;
