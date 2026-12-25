@@ -1,0 +1,11 @@
+{
+  "name": "orca-webtransport",
+  "version-string": "0.1.0",
+  "description": "Loopback HTTP + SSE transport for the web workbench and plugin panels. Built standalone so it can be iterated without configuring the whole slicer.",
+  "dependencies": [
+    {
+      "name": "cpp-httplib",
+      "default-features": false
+    }
+  ]
+}
