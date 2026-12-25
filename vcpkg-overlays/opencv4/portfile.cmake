@@ -78,16 +78,21 @@ vcpkg_cmake_configure(
         -DBUILD_PERF_TESTS=OFF
         -DBUILD_EXAMPLES=OFF
         -DBUILD_JAVA=OFF
-        # --- codecs: bundled copies, same as deps -----------------------------
-        -DBUILD_ZLIB=ON
-        -DBUILD_PNG=ON
-        -DBUILD_JPEG=ON
+        # --- codecs: the triplet's zlib/libpng/libjpeg-turbo ------------------
+        # The bundled copies are static and collide with the same symbols from
+        # zlib.lib when wxWidgets is linked statically (LNK2005 in every target).
+        # Using the triplet's shared codecs keeps one zlib/png/jpeg in the link.
+        -DBUILD_ZLIB=OFF
+        -DBUILD_PNG=OFF
+        -DBUILD_JPEG=OFF
         -DBUILD_TIFF=OFF
         -DBUILD_WEBP=OFF
         -DBUILD_JASPER=OFF
         -DBUILD_OPENEXR=OFF
         -DBUILD_TBB=OFF
-        -DWITH_JPEG=OFF
+        -DWITH_JPEG=ON
+        -DWITH_PNG=ON
+        -DWITH_ZLIB=ON
         -DWITH_TIFF=OFF
         -DWITH_WEBP=OFF
         -DWITH_JASPER=OFF

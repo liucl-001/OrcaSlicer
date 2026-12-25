@@ -1079,7 +1079,7 @@ void PrinterFileSystem::UpdateFocusThumbnail2(std::shared_ptr<std::vector<File>>
         SUB_FILE, req, [type, files](json const &resp, File &file, unsigned char const *data) -> int {
             // in work thread, continue recv
             // receive data
-            wxString        mimetype  = resp.value("mimetype", "");
+            wxString        mimetype  = wxString::FromUTF8(resp.value("mimetype", std::string()));
             std::string     thumbnail = resp.value("thumbnail", "");
             std::string     path      = resp.value("path", "");
             boost::uint32_t size      = resp.value("size", 0);

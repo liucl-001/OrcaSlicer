@@ -984,6 +984,10 @@ if(NOT _bundled_python_root)
     set(_bundled_python_root "${CMAKE_PREFIX_PATH}/libpython")
 endif()
 set(Python3_ROOT_DIR "${_bundled_python_root}" CACHE PATH "Root directory for bundled Python" FORCE)
+# Exposed for the install/POST_BUILD steps that stage the interpreter next to
+# the binary: "${CMAKE_PREFIX_PATH}/libpython" would concatenate the whole
+# prefix list into one invalid path.
+set(ORCA_BUNDLED_PYTHON_ROOT "${_bundled_python_root}")
 set(Python3_USE_STATIC_LIBS OFF)
 set(Python3_FIND_STRATEGY LOCATION)
 set(Python3_FIND_IMPLEMENTATIONS CPython)

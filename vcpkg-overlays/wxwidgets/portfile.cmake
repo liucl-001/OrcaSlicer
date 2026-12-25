@@ -21,6 +21,13 @@
 
 set(VCPKG_BUILD_TYPE release)
 
+# OrcaSlicer links wxWidgets statically, like deps/wxWidgets does on Windows:
+# the GUI reaches into wx internals (wxCurrentPopupWindow) and defines classes
+# declared WXDLLIMPEXP_CORE (wxTextWrapper2), neither of which works against a
+# wx DLL. The triplet stays x64-windows, so this is a static archive built with
+# the dynamic CRT.
+set(VCPKG_LIBRARY_LINKAGE static)
+
 vcpkg_download_distfile(WX_ARCHIVE
     URLS "https://codeload.github.com/SoftFever/Orca-deps-wxWidgets/tar.gz/refs/heads/v3.3.2"
     FILENAME "Orca-deps-wxWidgets-v3.3.2.tar.gz"
@@ -35,6 +42,7 @@ vcpkg_extract_source_archive(
 vcpkg_cmake_configure(
     SOURCE_PATH "${SOURCE_PATH}"
     OPTIONS
+        -DwxBUILD_SHARED=OFF
         -DwxBUILD_PRECOMP=ON
         -DCMAKE_DEBUG_POSTFIX:STRING=
         -DwxBUILD_DEBUG_LEVEL=0

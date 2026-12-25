@@ -17,6 +17,7 @@
 #include <cstring>
 #include "slic3r/GUI/GUI.hpp"
 #include <boost/filesystem/operations.hpp>
+#include <boost/nowide/convert.hpp>
 #include "slic3r/GUI/GUI_Utils.hpp"
 #include <utility>
 #include "slic3r/GUI/Widgets/AMSItem.hpp"
@@ -1072,7 +1073,9 @@ void AuxiliaryPanel::Reload(wxString aux_path, std::map<std::string, std::vector
     for (const auto & path : paths) {
         m_paths_list[path.first] = std::vector<fs::path>{};
         for (const auto & j : path.second) {
-            m_paths_list[path.first].push_back(j["_filepath"]);
+            // boost::filesystem::u8path() was removed in Boost 1.92; widen the UTF-8
+            // json payload explicitly instead of relying on the path codecvt.
+            m_paths_list[path.first].push_back(fs::path(boost::nowide::widen(j["_filepath"].get<std::string>())));
         }
     }
 
