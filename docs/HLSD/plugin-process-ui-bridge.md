@@ -543,8 +543,14 @@ open-plugins/plugins_process/     # 独立 static 库，不含 wx / plugins_base
   tools/                          # chaos_plugin、plugin_smoke、capability_smoke（ENABLE_PROCESS_TOOLS=ON）
 ```
 
-- 本仓库侧待新增：`src/plugin_host/` 只放**应用侧适配层**（`HostPort` 实现，把能力接到 plater / 对话框 / 标签页 / 下载器），以及 `ProcessPluginsManager`（`PluginsManager` 的进程化实现）。适配层依赖 GUI，天然属于本仓库
-- 上游挂钩点只有两处：`GUI_App`（启动/关闭 `ProcessPluginsManager`）、`MainFrame`/`Plater`（注册窗口位置）
+- 本仓库侧 `src/plugin_host/`：**应用侧适配层**，已落地第一片
+  - `PluginHost.hpp/.cpp`：生命周期与配置。拉起 `SettingsStore`、`HttpClient`、`CapabilityRegistry`，装 `GuiHostPort`，按 `ORCASLICER_PLUGIN_EXE` 拉起一个受监管插件进程；`GUI_App` 初始化末尾 `start()`、关闭时 `stop()`
+  - `GuiHostPort.hpp/.cpp`：`HostPort` 的 GUI 实现。已接 `data.document.current_plate_index` / `plate_printer_model` / `default_gcode_file_name`、`command.document.import`、`command.ui.message` / `command.ui.notify`；其余已声明能力显式返回 `kErrNotImplemented` 并说明缺什么
+  - 配置全部走环境变量（功能仍在起步，开起来不该要求重编）：`ORCASLICER_PLUGIN_HOST=1` 开关、`ORCASLICER_PLUGIN_EXE=<exe>` 指定插件、`ORCASLICER_PLUGIN_HOST_SELFTEST=1` 启动后跑一轮能力调用并写日志
+  - 构建：SDK 按 pin 的 commit 拉取（`ORCASLICER_PLUGIN_HOST_PROCESS_DIR` 可指向本地 checkout 覆盖）。注意本仓库 `deps_src/nlohmann` 是 `json.hpp` 在包根的拆分布局，所以适配层先 `find_package(nlohmann_json CONFIG)` 拿到真正的包目标，SDK 侧优先用命名空间目标
+  - 实测（2026-12-25，Release）：GUI 起来后 `chaos_plugin` 握手 `state=ready`、注册 46 个能力；自检线程（非 UI 线程）调 `data.document.current_plate_index` 由亲和机制投递到 UI 线程并返回、`plugin echo` 往返成功；关窗后子进程 `state=stopped`、崩溃计数 0
+- 待新增：`ProcessPluginsManager`（`PluginsManager` 的进程化实现），以及把 `deps/OpenPlugin` 的依赖指向 `plugins_process`
+- 上游挂钩点只有两处：`GUI_App`（启动/关闭）、`MainFrame`/`Plater`（注册窗口位置）
 - 适配层与既有 `slicer_rpc` 共用 HTTP/token/发现文件的实现（抽一个小公共库，避免两份重复）
 - SDK 完整配置需要一个 `unofficial-tree-sitter` 包（`3rdparty/tree-sitter` 需要），与本模块无关；`plugins_process` 自身可单独配置构建
 

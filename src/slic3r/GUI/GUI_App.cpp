@@ -261,6 +261,7 @@
 #include "slic3r/GUI/Gizmos/GLGizmosManager.hpp"
 #include "slic3r/GUI/HttpServer.hpp"
 #include "slicer_rpc/SlicerRpc.hpp"
+#include "plugin_host/PluginHost.hpp"
 #include "slic3r/GUI/ImGuiWrapper.hpp"
 #include "slic3r/GUI/ParamsDialog.hpp"
 #include "slic3r/GUI/ParamsPanel.hpp"
@@ -1314,6 +1315,9 @@ void GUI_App::shutdown()
     stop_http_server();
     if (m_slicer_rpc)
         m_slicer_rpc->stop();
+    // Supervised plugin processes are children of this window: stop them while the plater and the
+    // main frame still exist, so a plugin's last call can still be answered.
+    plugin_host::stop();
     set_closing(true);
     Slic3r::PluginManager::instance().set_shutting_down();
 
@@ -3913,6 +3917,9 @@ bool GUI_App::on_init_inner()
     // code path the GUI uses.
     if (m_slicer_rpc)
         m_slicer_rpc->start();
+    // Out-of-process plugin host: off unless ORCASLICER_PLUGIN_HOST is set. Started here so the
+    // plater and presets a plugin reaches through it already exist.
+    plugin_host::start();
     if (m_config_corrupted) {
         m_config_corrupted = false;
         show_error(nullptr,

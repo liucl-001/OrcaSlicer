@@ -130,8 +130,11 @@ if (SLIC3R_GUI)
     # (self contained in src/slicer_rpc). libslic3r_gui references its
     # symbols, so every target linking the GUI has to link it as well.
     add_subdirectory(slicer_rpc)
+    # Out-of-process plugin host adapter (src/plugin_host). The core lives in the open-plugins SDK;
+    # this target is only the application side of the bridge.
+    add_subdirectory(plugin_host)
     if (TARGET orca_stubgen)
-        target_link_libraries(orca_stubgen PRIVATE slicer_rpc)
+        target_link_libraries(orca_stubgen PRIVATE slicer_rpc plugin_host)
     endif ()
 endif()
 
@@ -218,6 +221,10 @@ target_link_libraries(OrcaSlicer libslic3r_gui wxInspector::wxInspector)
 # its symbols, so the final link has to provide them.
 if (TARGET slicer_rpc)
     target_link_libraries(OrcaSlicer slicer_rpc)
+endif ()
+# Out-of-process plugin host adapter (src/plugin_host).
+if (TARGET plugin_host)
+    target_link_libraries(OrcaSlicer plugin_host)
 endif ()
     if (MSVC)
         # Generate debug symbols even in release mode.
