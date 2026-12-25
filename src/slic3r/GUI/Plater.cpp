@@ -19640,13 +19640,28 @@ bool Plater::export_gcode_to_file(const std::string &output_path, bool silence_w
         return false;
     if (p->background_process.is_export_scheduled())
         return false;
+    if (p->process_completed_with_error == p->partplate_list.get_curr_plate_index())
+        return false;
 
-    p->export_gcode(fs::path(output_path), false);
+    // The dialog version does the same bookkeeping once the user picked a file.
+    // update_restart_background_process() is skipped on purpose: it reports an
+    // invalid configuration with a modal dialog, which must not appear when the
+    // export was asked for by an automated caller.
+    const fs::path path = fs::path(output_path);
+    p->notification_manager->new_export_began(false);
+    p->exporting_status     = EXPORTING_TO_LOCAL;
+    p->last_output_path     = path.string();
+    p->last_output_dir_path = path.parent_path().string();
+
+    p->export_gcode(path, false);
     // priv::export_gcode re-enables the warnings dialog. The warnings are
     // evaluated when the slicing finishes, so clearing the flag afterwards is
     // enough to keep a scripted export from blocking on a modal dialog.
     if (silence_warnings)
         p->set_show_warning_dialog(false);
+
+    if (AppConfig *app_config = wxGetApp().app_config; app_config != nullptr)
+        app_config->update_last_output_dir(path.parent_path().string(), false);
     return true;
 }
 

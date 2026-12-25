@@ -13,6 +13,7 @@
 #include <commctrl.h>
 #endif
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <future>
@@ -33,6 +34,7 @@
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
+#include "slic3r/GUI/BackgroundSlicingProcess.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/PartPlate.hpp"
 #include "slic3r/GUI/Plater.hpp"
@@ -107,6 +109,8 @@ public:
             return preset_set(params);
         if (method == "slice.run")
             return slice_run(params);
+        if (method == "slice.cancel")
+            return slice_cancel(params);
         if (method == "slice.status")
             return slice_status(params);
         throw RpcError(-32601, "unknown method: " + method);
@@ -299,15 +303,27 @@ private:
     {
         const std::string output    = params.value("output", std::string());
         const int         timeout_s = params.value("timeout_s", DEFAULT_SLICE_TIMEOUT_S);
+        const int         plate     = params.value("plate", 0);
         if (output.empty())
             throw RpcError(-32602, "slice.run needs 'output' (path of the G-code to write)");
+        if (timeout_s <= 0)
+            throw RpcError(-32602, "'timeout_s' must be positive");
 
-        run_on_main([this, output]() {
+        run_on_main([this, output, plate]() {
             Plater *plater = require_plater();
             if (plater->model().objects.empty())
                 throw RpcError(-32003, "no model loaded");
             if (plater->is_export_gcode_scheduled())
                 throw RpcError(-32004, "another export is already scheduled");
+            if (plate > 0) {
+                // The export works on the current plate, so select it first.
+                const int count = plater->get_partplate_list().get_plate_count();
+                if (plate > count)
+                    throw RpcError(-32602, "plate " + std::to_string(plate) + " does not exist, the project has " + std::to_string(count));
+                if (plater->get_partplate_list().get_curr_plate_index() != plate - 1)
+                    plater->get_partplate_list().select_plate(plate - 1);
+            }
+            m_cancelled = false;
             if (!plater->export_gcode_to_file(output, true))
                 throw RpcError(-32005, "cannot start the export");
         });
@@ -318,36 +334,116 @@ private:
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_s);
         bool       started  = false;
         for (;;) {
-            const bool scheduled = run_on_main([]() -> bool {
+            const auto state = run_on_main([]() -> std::pair<bool, bool> {
                 Plater *plater = require_plater();
-                return plater->is_export_gcode_scheduled();
+                return {plater->is_export_gcode_scheduled(), plater->background_process().running()};
             });
-            started = started || scheduled;
-            if (started && !scheduled)
+            const bool busy = state.first || state.second;
+            started = started || busy;
+            // A cancelled run stops the worker but leaves the export path set
+            // until the plater's completion handler resets it, so wait for both
+            // flags to drop before reporting.
+            if (started && !busy)
+                break;
+            if (m_cancelled && !state.second)
                 break;
             if (std::chrono::steady_clock::now() >= deadline)
                 throw RpcError(-32006, "slice did not finish within " + std::to_string(timeout_s) + "s");
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
         }
 
-        json                     out{{"gcode", output}};
-        boost::system::error_code ec;
-        const boost::uintmax_t    size = boost::filesystem::file_size(output, ec);
-        if (ec)
+        if (m_cancelled)
+            throw RpcError(-32010, "slice was cancelled");
+
+        // The written name is not always the requested one: a file name
+        // template is expanded through the print statistics, and a
+        // post-processing script may rename the file. Report what is on disk.
+        std::vector<boost::filesystem::path> written;
+        boost::system::error_code            ec;
+        if (boost::filesystem::exists(output, ec) && !ec) {
+            written.emplace_back(output);
+        } else {
+            const boost::filesystem::path requested(output);
+            const std::string             stem = requested.stem().string();
+            const boost::filesystem::path dir  = requested.parent_path();
+            boost::filesystem::directory_iterator it(dir, ec), end;
+            if (!ec) {
+                for (; it != end; it.increment(ec)) {
+                    if (ec)
+                        break;
+                    boost::filesystem::path candidate = it->path();
+                    if (!boost::filesystem::is_regular_file(candidate, ec) || ec)
+                        continue;
+                    const std::string candidate_stem = candidate.stem().string();
+                    if (candidate_stem.size() < stem.size() || candidate_stem.compare(0, stem.size(), stem) != 0)
+                        continue;
+                    written.emplace_back(std::move(candidate));
+                }
+            }
+        }
+
+        if (written.empty())
             throw RpcError(-32007, "the export finished but no G-code was written to " + output);
-        out["exists"] = true;
-        out["size"]   = size;
+
+        json files = json::array();
+        for (const boost::filesystem::path &path : written) {
+            json entry{{"path", path.string()}};
+            const boost::uintmax_t size = boost::filesystem::file_size(path, ec);
+            if (!ec)
+                entry["size"] = size;
+            files.push_back(std::move(entry));
+        }
+
+        json out{
+            {"gcode", written.front().string()},
+            {"exists", true},
+            {"size", boost::filesystem::file_size(written.front(), ec)},
+            {"files", std::move(files)},
+        };
         return out;
+    }
+
+    // Stops the background slicing/export the way the GUI does: stop the worker
+    // thread and drop the export path so the automatic background processing is
+    // enabled again. reset_export() is a no-op while the thread is still alive,
+    // in which case the plater's completion handler clears the path.
+    json slice_cancel(const json &params)
+    {
+        (void)params;
+        return run_on_main([this]() -> json {
+            Plater *plater  = require_plater();
+            auto   &process = plater->background_process();
+            const bool was_scheduled = process.is_export_scheduled();
+            const bool was_running   = process.running();
+            m_cancelled = true;
+            const bool stopped = was_running || was_scheduled ? (process.stop(), true) : false;
+            process.reset_export();
+            return json{
+                {"export_was_scheduled", was_scheduled},
+                {"was_running", was_running},
+                {"stopped", stopped},
+            };
+        });
     }
 
     json slice_status(const json &params)
     {
         (void)params;
         return run_on_main([]() -> json {
-            Plater *plater = require_plater();
-            return json{{"export_scheduled", plater->is_export_gcode_scheduled()}};
+            Plater     *plater  = require_plater();
+            auto       &process = plater->background_process();
+            return json{
+                {"export_scheduled", plater->is_export_gcode_scheduled()},
+                {"running", process.running()},
+                {"current_plate", plater->get_partplate_list().get_curr_plate_index() + 1},
+                {"plate_count", plater->get_partplate_list().get_plate_count()},
+            };
         });
     }
+
+    // Set by slice.cancel so a concurrent slice.run can report the cancel
+    // instead of a missing output file.
+    std::atomic<bool> m_cancelled{false};
 };
 
 std::unique_ptr<SlicerRpcHost> create_gui_rpc_host()

@@ -63,6 +63,26 @@ std::string make_token()
     return out;
 }
 
+// Removes the discovery file on shutdown, but only when it still describes
+// this process: another instance may have taken over the same data directory
+// and port in the meantime.
+void remove_discovery_file()
+{
+    const boost::filesystem::path path = boost::filesystem::path(Slic3r::data_dir()) / "rpc.json";
+    try {
+        boost::nowide::ifstream ifs(path.string(), std::ios::binary);
+        if (ifs.is_open()) {
+            json meta = json::parse(ifs, nullptr, false);
+            if (!meta.is_object() || meta.value("pid", 0) != static_cast<int>(ORCA_RPC_PID()))
+                return;
+        }
+    } catch (...) {
+        // Unreadable file: leave it alone rather than deleting someone else's.
+    }
+    boost::system::error_code ec;
+    boost::filesystem::remove(path, ec);
+}
+
 // Raised by method handlers so JSON-RPC gets a proper error object. RpcError
 // is shared with the GUI host implementation.
 
@@ -288,14 +308,25 @@ json mcp_tools_list()
     tools.push_back(json{
         {"name", "slice_run"},
         {"description",
-         "Slice the current plate(s) through the plater's background process and write G-code to "
-         "'output'. Blocks until the G-code is written. Returns the path, existence and size."},
+         "Slice the current plate through the plater's background process and write G-code to "
+         "'output'. Blocks until the export finishes. Returns the written file(s) with size; the name "
+         "can differ from 'output' when a file name template or a post-processing script renames it."},
         {"inputSchema",
          {{"type", "object"},
           {"properties",
            {{"output", {{"type", "string"}, {"description", "Absolute path of the .gcode file to write."}}},
+            {"plate",
+             {{"type", "integer"},
+              {"description", "1-based plate to export; the current plate is used when omitted."}}},
             {"timeout_s", {{"type", "integer"}, {"description", "Give up after this many seconds (default 1800)."}}}}},
           {"required", json::array({"output"})}}},
+    });
+    tools.push_back(json{
+        {"name", "slice_cancel"},
+        {"description",
+         "Cancel the running or scheduled slicing/export, like the cancel button in the GUI. "
+         "Reports whether an export was scheduled and whether the worker was stopped."},
+        {"inputSchema", {{"type", "object"}, {"properties", json::object()}}},
     });
     tools.push_back(json{
         {"name", "slice_status"},
@@ -601,6 +632,7 @@ void SlicerRpcServer::stop()
     // Destroy the host on the GUI thread so the plater does not keep a
     // dangling event handler.
     impl.host.reset();
+    remove_discovery_file();
     BOOST_LOG_TRIVIAL(info) << "SlicerRpc: stopped";
 }
 
