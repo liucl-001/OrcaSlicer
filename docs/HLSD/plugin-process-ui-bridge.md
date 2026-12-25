@@ -84,6 +84,41 @@
 
 去掉能力层，进程外的业务插件什么也做不了；所以**能力层必须保留在进程内，并重新表述成一套对外的宿主 API**。这是本设计的前置工作量，比插件协议本身更大。
 
+### 能力范围扩张：四个泛化面 + 一个不可扩展的内核
+
+逐条 API 化的路走不通——业务需求无穷，宿主接口会跟着膨胀，而宿主是 AGPL 开源的，等于每个闭源插件的需求都要写进开源代码里。正确的做法是**用少量泛化面覆盖增长**，只有对象类型增加时才新增接口。
+
+| 面 | 接口 | 覆盖的增长 | 现成底子 |
+| --- | --- | --- | --- |
+| **命令面** | `host.command.invoke(key, param)` / `host.command.list()` | 所有"让主程序做一件事"的需求 | `NativeCommands::catalog()` 已是表驱动：`{key, title, group, input, icon, runner(const std::string&)}`，`run(key, param)` 分发，UI 线程 only |
+| **动作面** | `host.action.list()` / `host.action.invoke(id, param)` | 插件往 speed dial / 命令面板挂可执行项 | `ActionRegistry` 已有统一抽象 `AppAction{id, title, source_key, kind=Plugin\|Command, input, icon, required_mode, tooltip}` + `AppActionRunResult{Success\|Info\|Error\|Busy, message}` + `ActionChange{Added,Removed}` 通知；`input` 描述符（`"percent"`/`"tab"`）已支持二段输入 |
+| **数据面** | `host.data.get(path)` / `host.data.set(path, value)` / `host.data.watch(path)` | 所有"读/改宿主状态"的需求，含未来新增的字段 | 路径式寻址：`print.layer_height`、`plates[2].objects[3].transform`、`presets.filament[0].nozzle_temperature`；schema 由 `PrintConfig.cpp` 的选项定义与 `ConfigOptionDef` 反射生成，**加字段不需要加接口** |
+| **事件面** | `host.events.subscribe(kind, filter, interval_ms)` | 所有"宿主状态变化通知插件"的需求 | 已有的变化点：模型载入、预设切换/编辑、切片进度、plate 变更、设备状态、语言/主题切换 |
+| **UI 面** | `ui.panel.*`、`ui.dialog.*`、`ui.tab.*`、`ui.notify` | 界面挂载与交互 | 必须专用：wx 对象不能泛化（§5、§6） |
+
+**内核边界（不可被插件扩展，属主程序）**
+
+- 切片引擎、数据模型（`Print`/`PrintObject`/配置求值）、几何算法
+- UI 容器与渲染（窗口布局、控件实现、主题）
+- 文件格式（3MF/STL/G-code 读写）
+- 这些是 AGPL 覆盖的主程序本体；插件只能在**外围**扩展
+
+**外围（插件可无限扩展，全走上面四个面）**
+
+- 参数派生、校验、单位/材料/工艺规则
+- G-code 后处理与产物校验
+- 设备会话、云端交互、账号与订单
+- 业务编排（多步流程、向导）
+- 面板内容、动作项、命令面板条目
+
+判据：**新需求进来，先问"能否用 command / action / data / event 表达"。能就不加接口。** 只有当出现**新的对象类型**（如"设备会话""云项目"这类新资源）或**新的跨进程语义**（大对象流、长任务）时才新增接口面——增长是 O(对象类型)，不是 O(业务需求)。
+
+### 泛化面的三条红线
+
+1. **`data.set` 必须走受控写入**：不能直接写 `ConfigOption`，要走 `Tab::apply_preset_config_values` 之类既有路径，保留事务、校验、撤销点；否则界面状态与模型失配
+2. **`command.invoke` 必须白名单**：不暴露破坏性/内部命令；`NativeCommands` 的 `key` 天然是白名单，新增命令要显式登记
+3. **每个路径/命令带能力声明**：`{thread: any|ui, kind: query|job, perm: none|fs|net|credential}`，注册表统一鉴权；插件拿不到实现，只拿到 schema
+
 ### 现有能力清单（来源：`plugins/*/detail/*.cpp` 的 `REGISTER_FUNCATION`，共 45 处 + httpclient 的 3 个直调方法）
 
 | 能力域 | 方法 | 类别 |
@@ -115,6 +150,21 @@
 - 能力层 API 与插件自身的 `rpc` 复用同一条 WS，但方法名空间分开：宿主侧方法统一前缀 `host.*`（如 `host.app.import`、`host.utility.language`），插件侧方法不带前缀
 - 每个方法在注册表里声明 `{thread: any|ui, kind: query|job, perm: none|fs|net|credential}`，宿主侧据此路由与鉴权，插件侧只有公开 schema，看不到实现
 - C 类方法一律返回 `job_id`，绝不在调用上同步等（HTTP 下载几十 MB 会把 RPC 链路堵死）
+
+### 现有函数怎么折叠（避免逐个 API 化）
+
+| 现有函数 | 折叠去向 |
+| --- | --- |
+| `utility`: `language`/`region`/`dark_mode`/`is_test_env`/`is_china_env`/`get_temp_path`/`get_download_path`/`set_download_path`/三个版本号 | `host.data.get("env.*")` / `host.data.set("env.download_path", …)` |
+| `info_manage`: 5 个查询 | `host.data.get("plates[].*")`、`host.data.get("preset.filament")` |
+| `tabbook`: `GetTabTitle`/`GetTabCount`、`app.current_gcode_file`、`app.recent_projects` | `host.data.get(...)` |
+| `tabbook`: `CreateTab`/`RemoveTab`、`preferences.register_tab`/`open` | `ui.tab.*` |
+| `home_dialog` 四个 `show_*_dialog`、`notify.popup_notification` | `ui.dialog.*` / `ui.notify` |
+| `utility` 凭据类（token / user_info / auto_login / pcid） | 专用接口（D 类，单独鉴权，不进 `data` 面） |
+| `downloader.start_download`、`manager.check_update`/`start_download_plugin`、`info_manage.autoExport_gcode3mf`/`send_upload_file_cloud_event`、`httpclient.*` | 专用 job 接口（C 类） |
+| `app.import`、`app.handler_web_request` | 专用（涉及文件选择与 WebView 桥） |
+
+结论：45 个里约 25 个折叠成 `data` 面、6 个进 `ui` 面、8 个进 job 类、6 个保留专用——**专用接口只剩个位数**，且都是"新语义"而非"新业务"。后续新业务几乎都落在四个面上，不需要再动宿主。
 
 ## 4. 传输层
 
@@ -348,7 +398,7 @@ docs/HLSD/plugin-process-ui-bridge.md
 
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |
-| **P-1** | **能力层 API 化**：把 `app`/`utility`/`info_manage`/`dialog`/`tabbook`/`preferences`/`notify`/`downloader`/`manager`/`httpclient` 这 45+ 个函数注册进宿主能力注册表，标注 `thread/kind/perm`，对外发 JSON schema | 能力层仍留在进程内，插件通过 `host.*` 调用；A 类方法全部可调，C 类全部 job 化 |
+| **P-1** | **泛化面先行**：落地 `host.command` / `host.action` / `host.data` / `host.events` 四个面 + `ui.*` 最小集；现有 45 个函数中能折叠进这四个面的直接折叠（下表），只剩真正需要专用的少数（`import`、`autoExport_gcode3mf`、`start_download`、`show_*_dialog`、`register_tab`）单独实现 | 插件能通过四个面完成"读预设→按规则派生参数→触发导出"这条业务链，全程不新增宿主接口 |
 | P0 | 纯业务：`ExecuteFunction` 走 JSON，禁指针/禁 `char*` 所有权；子进程拉起与握手 | 一个 `gcode.postprocess` 插件跑通，产物与无插件时一致（除标注行） |
 | P1 | 原生控件最小闭环：`panel.create(xrc)` + `discrete` 事件 + `set_value` + 回声抑制 | 一个面板带按钮和输入框，点按钮后插件回改文本 |
 | P2 | 状态与数据：`rev`/`conflict`/`state_hash`、虚拟列表分页、订阅通道 | 万行列表滚动不卡 UI；冲突有明确回调 |
