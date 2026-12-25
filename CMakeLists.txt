@@ -965,10 +965,24 @@ endforeach()
 find_package(NLopt 1.4 REQUIRED)
 
 # Use bundled Python from deps instead of system Python
-set(_bundled_python_version "3.12.13")
+# Pinned to the newest 3.12 patch published on nuget.org as a binary drop; the
+# 3.12.13 CPython source build in deps/python3 is not used by the vcpkg build.
+set(_bundled_python_version "3.12.10")
 set(_bundled_python_abi "312")
 string(REGEX REPLACE "^([0-9]+\\.[0-9]+)\\..*$" "\\1" _bundled_python_version_short "${_bundled_python_version}")
-set(_bundled_python_root "${CMAKE_PREFIX_PATH}/libpython")
+# CMAKE_PREFIX_PATH may be a list here (e.g. a vcpkg install root next to the
+# deps prefix), so locate the bundled interpreter per prefix instead of
+# concatenating the whole list into one bogus path.
+set(_bundled_python_root "")
+foreach(_orca_prefix IN LISTS CMAKE_PREFIX_PATH)
+    if(EXISTS "${_orca_prefix}/libpython/python.exe" OR EXISTS "${_orca_prefix}/libpython/python3")
+        set(_bundled_python_root "${_orca_prefix}/libpython")
+        break()
+    endif()
+endforeach()
+if(NOT _bundled_python_root)
+    set(_bundled_python_root "${CMAKE_PREFIX_PATH}/libpython")
+endif()
 set(Python3_ROOT_DIR "${_bundled_python_root}" CACHE PATH "Root directory for bundled Python" FORCE)
 set(Python3_USE_STATIC_LIBS OFF)
 set(Python3_FIND_STRATEGY LOCATION)
