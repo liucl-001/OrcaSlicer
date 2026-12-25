@@ -547,11 +547,16 @@ open-plugins/plugins_process/     # 独立 static 库，不含 wx / plugins_base
   - `PluginHost.hpp/.cpp`：生命周期与配置。拉起 `SettingsStore`、`HttpClient`、`CapabilityRegistry`，装 `GuiHostPort`，按 `ORCASLICER_PLUGIN_EXE` 拉起一个受监管插件进程；`GUI_App` 初始化末尾 `start()`、关闭时 `stop()`
   - `GuiHostPort.hpp/.cpp`：`HostPort` 的 GUI 实现。已接 `data.document.current_plate_index` / `plate_printer_model` / `default_gcode_file_name`、`command.document.import`、`command.ui.message` / `command.ui.notify`、**标签页与控件通道**（`command.ui.tab.create` / `tab.remove`、`data.ui.tab.count` / `tab.title`、`command.ui.control.set_value` / `set_enabled`）；其余已声明能力显式返回 `kErrNotImplemented` 并说明缺什么
   - 界面是**描述生成**而不是传控件：插件给标题 + 控件清单（`label`/`button`/`text`/`checkbox`），宿主用自己的原生控件搭出来插进主 Notebook；控件事件按 §5 回到插件，主题固定为 `ui.control`，载荷 `{tab,id,event:click|change,value}`。走 XRC 需要 wx xrc 组件（当前 wx 组件集里没有），先不做，等确有复杂面板需求再补
-  - 事件出口独立成线程：wx 事件处理器只入队，写帧由 `PluginHost` 的写线程做，UI 线程永不阻塞在 socket 上
-  - 配置全部走环境变量（功能仍在起步，开起来不该要求重编）：`ORCASLICER_PLUGIN_HOST=1` 开关、`ORCASLICER_PLUGIN_EXE=<exe>` 指定插件、`ORCASLICER_PLUGIN_ARGS=<a;b;c>` 传插件参数、`ORCASLICER_PLUGIN_HOST_SELFTEST=1` 启动后跑一轮能力调用并写日志
+  - `PluginsHost.hpp/.cpp`（SDK 内）：多插件清单、起停与按 id 路由。宿主读数据目录下 `plugin_host/plugins.json`（`{"plugins":[{"id","exe","args","autostart"}]}`，相对 exe 按清单所在目录解析）；一个插件起不来只记 `start_error`，不拖垮其他；`call(id,…)` 空 id 表示"唯一就绪的那个"，`send_event(id,…)` 空 id 表示广播
+  - 调用方身份：每次转给应用的能力都带 `caller`（插件 id），`GuiHostPort` 按 caller 记标签页归属，非宿主（空 caller）只能改自己建的页；跨插件的写返回 `kErrInvalidParams`。这样多插件时标签页、事件、后续配置不会串
+  - 事件出口独立成线程：wx 事件处理器只入队，写帧由 `PluginHost` 的写线程做，UI 线程永不阻塞在 socket 上；`ui.control` 只发给标签页所有者
+  - 状态推送：`PluginHost` 的看门狗线程每 300ms 经注册表（会自动投递到 UI 线程）读一次当前盘索引，变化就广播 `app.plate.changed {index,previous}`。第一次读到的值只作基线不广播；插件不为这类状态自己轮询宿主
+  - 配置：以清单为主；`ORCASLICER_PLUGIN_HOST=1` 开关、`ORCASLICER_PLUGIN_EXE=<exe>` / `ORCASLICER_PLUGIN_ARGS=<a;b;c>` 作为无清单时的单插件快捷方式（测试与首次试用）、`ORCASLICER_PLUGIN_HOST_SELFTEST=1` 启动后跑一轮能力调用并写日志
   - 构建：SDK 按 pin 的 commit 拉取（`ORCASLICER_PLUGIN_HOST_PROCESS_DIR` 可指向本地 checkout 覆盖）。注意本仓库 `deps_src/nlohmann` 是 `json.hpp` 在包根的拆分布局，所以适配层先 `find_package(nlohmann_json CONFIG)` 拿到真正的包目标，SDK 侧优先用命名空间目标
   - 实测（2026-12-25，Release）：GUI 起来后 `chaos_plugin` 握手 `state=ready`、注册 48 个能力；自检线程（非 UI 线程）调 `data.document.current_plate_index` 由亲和机制投递到 UI 线程并返回；`plugin echo` 往返成功；**插件在 `--mode=ui` 下要求建标签页 → 宿主在主导航里建出「Demo plugin」页（label + Run 按钮）→ 自检按真实处理器点一次 → 事件到插件 → 插件回调 `control.set_value` → 宿主把 label 改成 `clicked N`**（截图已核对）；关窗后子进程 `state=stopped`、崩溃计数 0
-- 待新增：`ProcessPluginsManager`（`PluginsManager` 的进程化实现），以及把 `deps/OpenPlugin` 的依赖指向 `plugins_process`
+  - 实测（两插件清单，2026-12-25）：同一份 `chaos_plugin` 以 `chaos_a` / `chaos_b` 两个实例起，两个标签页（标题分别是 `Demo chaos_a`、`Demo chaos_b`）都建出来；点 `chaos_a` 的按钮只到 `chaos_a`，它的 label 变 `clicked 1`、`chaos_b` 的仍是 `waiting`；以 `chaos_a` 身份写 `chaos_b` 的页被拒（`tab 6 belongs to another plugin`）；盘索引基线 `plate baseline 0` 已打点，切换盘的广播契约由 `plugin_smoke` 的 state-sync 场景固定（宿主推 `app.plate.changed {index:3}` → 插件把 label 改成 `plate 3`）
+- 进程化管理的"管理器"角色由 SDK 的 `PluginsHost` 承担（清单、起停、按 id 路由），不再另写 `ProcessPluginsManager`；`deps/OpenPlugin` 仍是进程内静态插件那一层的依赖，与 `plugins_process` 各管一层，不合并
+- `plugins_process` 的 pin 跟随 SDK 提交推进（当前 `d063d93`），本地开发用 `ORCASLICER_PLUGIN_HOST_PROCESS_DIR` 覆盖
 - 上游挂钩点只有两处：`GUI_App`（启动/关闭）、`MainFrame`/`Plater`（注册窗口位置）
 - 适配层与既有 `slicer_rpc` 共用 HTTP/token/发现文件的实现（抽一个小公共库，避免两份重复）
 - SDK 完整配置需要一个 `unofficial-tree-sitter` 包（`3rdparty/tree-sitter` 需要），与本模块无关；`plugins_process` 自身可单独配置构建
@@ -562,8 +567,8 @@ open-plugins/plugins_process/     # 独立 static 库，不含 wx / plugins_base
 | --- | --- | --- |
 | **P-1** | **泛化面先行**：落地 `host.command` / `host.action` / `host.data` / `host.events` 四个面 + `ui.*` 最小集；现有 45 个函数中能折叠进这四个面的直接折叠（下表），只剩真正需要专用的少数（`import`、`autoExport_gcode3mf`、`start_download`、`show_*_dialog`、`register_tab`）单独实现 | 插件能通过四个面完成"读预设→按规则派生参数→触发导出"这条业务链，全程不新增宿主接口 |
 | P0 | 纯业务：`ExecuteFunction` 走 JSON，禁指针/禁 `char*` 所有权；子进程拉起与握手；**混沌插件 + 超时/看门狗/崩溃重启**（§8.1 的地基部分同期落地）。*地基已落地*：`plugins_process` 的 Supervisor + chaos_plugin + plugin_smoke（33 项）+ capability_smoke（62 项）全绿；能力层映射见 §3.2 | 一个 `gcode.postprocess` 插件跑通；混沌插件能稳定触发崩溃/挂死并被正确收尸 |
-| P1 | 原生控件最小闭环：`panel.create(xrc)` + `discrete` 事件 + `set_value` + 回声抑制 | 一个面板带按钮和输入框，点按钮后插件回改文本。*已按「描述生成」落地*：`tab.create` + `ui.control` 事件 + `control.set_value`，Demo 插件点按钮后回调改 label，实测截图核对 |
-| P2 | 状态与数据：`rev`/`conflict`/`state_hash`、虚拟列表分页、订阅通道 | 万行列表滚动不卡 UI；冲突有明确回调 |
+| P1 | 原生控件最小闭环：`panel.create(xrc)` + `discrete` 事件 + `set_value` + 回声抑制 | 一个面板带按钮和输入框，点按钮后插件回改文本。*已按「描述生成」落地*：`tab.create` + `ui.control` 事件 + `control.set_value`，Demo 插件点按钮后回调改 label，实测截图核对。*多插件已落地*：清单起停、按 id 路由、标签页归属校验，两实例同跑验证 |
+| P2 | 状态与数据：`rev`/`conflict`/`state_hash`、虚拟列表分页、订阅通道 | 万行列表滚动不卡 UI；冲突有明确回调。*第一片已落地*：宿主主动推送 `app.plate.changed`，插件收到后回改自己的控件；`rev`/冲突/订阅选择仍待做 |
 | P3 | WebView 页面 + JS 桥 + blob | 一个 WebView 插件面板正常收发 |
 | P4 | 主题/DPI/多语言、resync 全流程、崩溃占位与重启 | 三平台一致；杀进程后界面可恢复 |
 
@@ -576,6 +581,7 @@ open-plugins/plugins_process/     # 独立 static 库，不含 wx / plugins_base
 
 ## 15. 待定事项
 
-- OpenPlugin SDK 源托管：原 `gitee.com/goccoder/open-plugins` 已不可用，需迁到自有 GitHub 或 vendored 进 `deps_src`
+- OpenPlugin SDK 源托管：`gitee.com/goccoder/open-plugins` 仍可用（本仓库按 commit pin），迁到 GitHub 尚未做完
+- 能力缺口：`command.ui.panel.show`（模态/非模态面板）、`command.ui.preferences.*`、WebView 页、`command.download.*`、`command.plugin.*`、`events.subscribe/unsubscribe` 仍是显式 `kErrNotImplemented`，各自缺什么写在返回值里；`rev`/冲突/`state_hash` 未做，当前状态推送是一次性的"变了就广播"
 - 是否保留进程内插件路径（带 wx 控件的复杂插件）作为过渡，以及它是否属于"结合作品"需要法务口径确认
 - `SetParent` 嵌入原生窗口（Windows 专用）与"开源薄代理 GUI 库"两条备选路径暂不实现，仅在 P4 之后按需评估

@@ -22,10 +22,10 @@ if(ORCASLICER_PLUGIN_HOST_PROCESS_DIR)
     add_subdirectory(${ORCASLICER_PLUGIN_HOST_PROCESS_DIR}
                      ${CMAKE_CURRENT_BINARY_DIR}/plugins_process)
 else()
-    # f566589 = open-plugins feature/process-host. Bump it together with the SDK, not separately.
+    # d063d93 = open-plugins feature/process-host. Bump it together with the SDK, not separately.
     FetchContent_Declare(plugins_process
         GIT_REPOSITORY https://gitee.com/goccoder/open-plugins.git
-        GIT_TAG        f566589
+        GIT_TAG        d063d937efbecb484a786af64dd9c1c17bc256e0
         GIT_SHALLOW    FALSE
         SOURCE_SUBDIR  plugins_process
         GIT_PROGRESS   TRUE

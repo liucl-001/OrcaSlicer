@@ -1,5 +1,6 @@
 #include "PluginHost.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <deque>
@@ -72,6 +73,53 @@ struct HostState {
     std::deque<PendingEvent>          events;
     std::thread                       event_writer;
     bool                              event_stop = false;
+
+    // App state the plugins did not ask for. Polled through the registry (which hops to the UI
+    // thread) and pushed out as events, so a plugin stays in step with the user without having to
+    // poll the host itself — the alternative, every plugin polling, multiplies UI work by plugins.
+    std::thread       watcher;
+    std::atomic<bool> watcher_stop{false};
+    int               last_plate = -1;
+
+    void start_watcher()
+    {
+        watcher = std::thread([this] {
+            while (!watcher_stop.load()) {
+                for (int tick = 0; tick < 3 && !watcher_stop.load(); ++tick)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                if (watcher_stop.load() || !registry)
+                    continue;
+                const ph::RpcResult result =
+                    registry->call("data.document.current_plate_index", "null", 2000);
+                if (!result.ok)
+                    continue;
+                const json parsed = json::parse(result.data, nullptr, false);
+                if (!parsed.is_number_integer())
+                    continue;
+                const int index = parsed.get<int>();
+                if (index == last_plate)
+                    continue;
+                const int previous = last_plate;
+                last_plate         = index;
+                // Nothing to report until we know where we started: the first reading is the baseline.
+                if (previous >= 0) {
+                    BOOST_LOG_TRIVIAL(info) << "[plugin_host] plate changed " << previous << " -> "
+                                            << index;
+                    enqueue_event("", "app.plate.changed",
+                                  json{{"index", index}, {"previous", previous}}.dump());
+                } else {
+                    BOOST_LOG_TRIVIAL(info) << "[plugin_host] plate baseline " << index;
+                }
+            }
+        });
+    }
+
+    void stop_watcher()
+    {
+        watcher_stop.store(true);
+        if (watcher.joinable())
+            watcher.join();
+    }
 
     void start_event_writer()
     {
@@ -303,6 +351,7 @@ bool start()
         });
 
         s.plugins->start_all();
+        s.start_watcher();
         BOOST_LOG_TRIVIAL(info) << "[plugin_host] plugins started, status=" << s.plugins->status_json();
     }
 
@@ -323,6 +372,7 @@ void stop()
         return;
 
     if (s.plugins) {
+        s.stop_watcher();
         s.plugins->stop_all();
         BOOST_LOG_TRIVIAL(info) << "[plugin_host] plugins stopped, status=" << s.plugins->status_json();
         s.stop_event_writer();
