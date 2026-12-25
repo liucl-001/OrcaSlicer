@@ -1,6 +1,8 @@
 #include "PluginHost.hpp"
 
+#include <chrono>
 #include <cstdlib>
+#include <deque>
 #include <memory>
 #include <string>
 #include <thread>
@@ -55,6 +57,58 @@ struct HostState {
     std::unique_ptr<ph::HttpClient>            http;
     std::unique_ptr<ph::CapabilityRegistry>    registry;
     std::unique_ptr<ph::Supervisor>            plugin;
+
+    // Events are queued by the UI thread and written by this thread: a wx handler must never block on
+    // a socket, and the plugin must never see two frames interleaved.
+    std::mutex                        event_mu;
+    std::condition_variable           event_cv;
+    std::deque<std::pair<std::string, std::string>> events;
+    std::thread                       event_writer;
+    bool                              event_stop = false;
+
+    void start_event_writer()
+    {
+        event_writer = std::thread([this] {
+            for (;;) {
+                std::pair<std::string, std::string> item;
+                {
+                    std::unique_lock<std::mutex> lock(event_mu);
+                    event_cv.wait(lock, [this] { return event_stop || !events.empty(); });
+                    if (events.empty()) {
+                        if (event_stop)
+                            return;
+                        continue;
+                    }
+                    item = std::move(events.front());
+                    events.pop_front();
+                }
+                if (plugin)
+                    plugin->send_event(item.first, item.second);
+            }
+        });
+    }
+
+    void stop_event_writer()
+    {
+        {
+            std::lock_guard<std::mutex> lock(event_mu);
+            event_stop = true;
+        }
+        event_cv.notify_all();
+        if (event_writer.joinable())
+            event_writer.join();
+    }
+
+    void enqueue_event(std::string topic, std::string payload)
+    {
+        {
+            std::lock_guard<std::mutex> lock(event_mu);
+            if (event_stop)
+                return;
+            events.emplace_back(std::move(topic), std::move(payload));
+        }
+        event_cv.notify_one();
+    }
 };
 
 HostState& state()
@@ -66,12 +120,12 @@ HostState& state()
 // Runs a few capability calls off the UI thread and logs what came back. This is the in-app check
 // that the whole path works: worker thread -> affinity hop -> UI thread -> plater, and it costs
 // nothing when disabled.
-void run_selftest(ph::CapabilityRegistry& registry, ph::Supervisor* plugin)
+void run_selftest(ph::CapabilityRegistry& registry, ph::Supervisor* plugin, GuiHostPort& port)
 {
-    std::thread([&registry, plugin] {
+    std::thread([&registry, plugin, &port] {
         const char* names[] = {"data.app.versions", "data.paths.temp",
                                "data.document.current_plate_index",
-                               "data.document.default_gcode_file_name", "command.ui.notify"};
+                               "data.document.default_gcode_file_name"};
         for (const char* name : names) {
             const ph::RpcResult result = registry.call(name, "null", 5000);
             BOOST_LOG_TRIVIAL(info) << "[plugin_host] selftest " << name
@@ -82,6 +136,26 @@ void run_selftest(ph::CapabilityRegistry& registry, ph::Supervisor* plugin)
             const ph::RpcResult echo = plugin->call("echo", R"({"from":"app"})", 5000);
             BOOST_LOG_TRIVIAL(info) << "[plugin_host] selftest plugin echo -> ok=" << echo.ok
                                     << " data=" << echo.data << " msg=" << echo.message;
+        }
+
+        // The UI round trip: the plugin asked for a tab, so wait for its button and click it. That
+        // sends a "ui.control" event to the plugin, which answers by pushing a new label back.
+        std::vector<std::pair<int, std::string>> buttons;
+        for (int waited = 0; waited < 100 && buttons.empty(); ++waited) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            buttons = port.plugin_buttons();
+        }
+        if (buttons.empty()) {
+            BOOST_LOG_TRIVIAL(info) << "[plugin_host] selftest found no plugin button (no UI plugin?)";
+        } else {
+            const auto& [tab, id] = buttons.front();
+            const ph::RpcResult title = registry.call("data.ui.tab.title",
+                                                      json{{"index", tab}}.dump(), 5000);
+            BOOST_LOG_TRIVIAL(info) << "[plugin_host] selftest tab " << tab
+                                    << " title=" << title.data << " button=" << id;
+            const bool clicked = port.simulate_control_click(tab, id);
+            BOOST_LOG_TRIVIAL(info) << "[plugin_host] selftest clicked '" << id
+                                    << "' on tab " << tab << " ok=" << clicked;
         }
         BOOST_LOG_TRIVIAL(info) << "[plugin_host] selftest done";
     }).detach();
@@ -154,12 +228,27 @@ bool start()
         spec.exe = exe_path;
         spec.handshake_timeout_ms = 10000;
 
+        // Semicolon separated, for running the demo plugin in its UI mode while bringing this up.
+        const std::string plugin_args = env_string("ORCASLICER_PLUGIN_ARGS");
+        for (size_t start = 0; start < plugin_args.size();) {
+            const size_t end = plugin_args.find(';', start);
+            spec.args.push_back(plugin_args.substr(start, end == std::string::npos ? std::string::npos : end - start));
+            if (end == std::string::npos)
+                break;
+            start = end + 1;
+        }
+
         s.plugin = std::make_unique<ph::Supervisor>(spec);
         // Plugin -> host: served on a supervisor worker thread, and the registry hops to the UI
         // thread for anything that has to be there.
         s.plugin->set_request_handler([registry = s.registry.get()](const std::string& name,
                                                                     const std::string& args) {
             return registry->call(name, args);
+        });
+
+        s.start_event_writer();
+        s.port.set_event_sink([&s](const std::string& topic, const std::string& payload) {
+            s.enqueue_event(topic, payload);
         });
 
         std::string err;
@@ -175,7 +264,7 @@ bool start()
                             << " capabilities: " << s.registry->describe_json();
 
     if (env_flag("ORCASLICER_PLUGIN_HOST_SELFTEST"))
-        run_selftest(*s.registry, s.plugin.get());
+        run_selftest(*s.registry, s.plugin.get(), s.port);
 
     return true;
 }
@@ -189,6 +278,8 @@ void stop()
     if (s.plugin) {
         s.plugin->stop();
         BOOST_LOG_TRIVIAL(info) << "[plugin_host] plugin stopped, status=" << s.plugin->status_json();
+        s.stop_event_writer();
+        s.port.set_event_sink(nullptr);
         s.plugin.reset();
     }
     // Detach the port before the objects it points at go away.
