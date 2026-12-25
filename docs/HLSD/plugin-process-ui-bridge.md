@@ -207,6 +207,34 @@
 
 结论：45 个里约 25 个折叠成 `data` 面、6 个进 `ui` 面、8 个进 job 类、6 个保留专用——**专用接口只剩个位数**，且都是"新语义"而非"新业务"。后续新业务几乎都落在四个面上，不需要再动宿主。
 
+## 3.2 静态插件能力的落地映射
+
+11 个静态插件（`AnycubicSlicerNext/src/slic3r/Anycubic/plugins/`，48 个注册函数）按能力层重实现，不复制实现体。落地位置：`src/plugin_host/capabilities/`。
+
+| 原插件 | 原函数 | 现在的名字 | 落点 | 处理 |
+| --- | --- | --- | --- | --- |
+| utility | `language`/`region`/`is_china_env`/`is_test_env`/三个版本号 | `data.env.*`、`data.app.versions` | 宿主内 | `is_china_env` 由 `region != Global` 派生，只在一处判定 |
+| utility | `get_temp_path` | `data.paths.temp` | 宿主内 | 按需建目录 |
+| utility | `get_download_path`/`set_download_path` | `data.paths.download`/`command.paths.set_download_path` | 宿主内 | **改为持久化**：原实现只存在插件成员里，其他插件看不到 |
+| utility | `set|get_access_token`、`is|set_auto_login`、`get|set_user_info`、`clear_login_info` | `command.user.*`、`data.user.*` | 宿主内 | DPAPI 保护；`clear_login` 无条件清两种凭据（原实现按区域只清一种，会残留一半） |
+| utility | `pcid` | `data.machine.pcid` | 转发 | 依赖平台序列号 |
+| httpclient | `Get`/`Post`/`Download` | `command.http.get`/`.post`/`.download` | 宿主内 | 一个传输三种用法；下载流式落盘，不再整包进内存；`max_bytes` 三个入口都生效 |
+| notify | `popup_notification` | `command.ui.notify` | 转发 | 修正原实现 `success` 与 `error/warning` 的反向映射 |
+| info_manage | 5 个查询 | `data.document.*` | 转发 | 读 plater，UI 线程 |
+| info_manage | `autoExport_gcode3mf` | `command.document.export_gcode3mf` | 转发 | |
+| info_manage | `send_upload_file_cloud_event` | `command.ui.show_cloud_upload` | 转发 | 原实现伪造 `wxEVT_BOOKCTRL_PAGE_CHANGED` 事件硬切页 |
+| app | `import`/`current_gcode_file`/`recent_projects` | `command.document.import`、`data.document.*` | 转发 | |
+| app | `handler_web_request` | `command.ui.web_request` | 转发 | 宿主执行并把结果回投给对应 WebView |
+| tabbook | `CreateTab`/`RemoveTab`/`GetTabTitle`/`GetTabCount` | `command.ui.tab.*`、`data.ui.tab.*` | 转发 | 原实现跨进程传 `wxWindow*`，现改为传 `xrc` 由宿主实例化并返回句柄 |
+| preferences | `register_tab`/`open` | `command.ui.preferences.*` | 转发 | |
+| home_dialog | `show_message_dialog`/`show_rich_message_dialog`/`show_error_dialog` | `command.ui.message`（`kind` 区分） | 转发 | 三个函数只差控件类，合成一个 |
+| home_dialog | `show_dialog` | `command.ui.panel.show` | 转发 | 返回对话框结果而非 `true`；不再从调用线程 `new` 参数对象 + 投事件 + 主线程 `delete`，也不再 `while (HasModalDialog()) wxYield()` 空转 |
+| downloader | `start_download(url, callback, ctx)` | `command.download.start` + 事件 `download.progress/complete/error/canceled` | 转发 | 函数指针 + 上下文指针过不了进程边界，改成事件通道；协议解析按 `DownloadProtocol` 接口分派 |
+| manager | `has_package`/`check_update`/`start_download_plugin` | `data.plugin.packages`、`command.plugin.update_check`/`.download` | 转发 | 上游这三个方法**本身就是 `return false` 的空壳**，此处按真实语义重定义，不照搬空实现 |
+| xrc | 261 KB 资源 | —— | 插件包内 | 作为插件自带 XRC 载荷，由宿主内存文件系统供给（见 §12），不做成插件 |
+
+落地状态：`utility`、`httpclient` 两组已在宿主内实现并通过 `capability_smoke`（含 DPAPI 密钥往返、下载流式落盘、超限拒绝）；其余为**已声明 + 待端口实现**，未接应用时返回 `kErrNotImplemented` 而不是假装成功。`command.events.subscribe/unsubscribe` 是事件面的唯一入口。
+
 ## 4. 传输层
 
 ### 通道选择

@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include "RpcResult.hpp"
+
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -48,21 +50,10 @@ struct PluginSpec {
     size_t                max_memory_bytes   = 512ull << 20; // enforced where the OS allows it
 };
 
-struct RpcResult {
-    bool        ok = false;
-    std::string data = "null"; // JSON text of the result payload
-    int         code = 0;      // 0 when ok; negative JSON-RPC style code otherwise
-    std::string message;
-};
+// RpcResult and the error codes live in RpcResult.hpp: the capability registry and the app-side
+// port need them without dragging in the process machinery.
 
-// Error codes used by this layer. They mirror the slicer_rpc vocabulary on purpose.
-constexpr int kErrNotReady       = -32000;
-constexpr int kErrUnavailable    = -32001;
-constexpr int kErrProtocol       = -32002;
-constexpr int kErrTimeout        = -32006;
-
-class Supervisor {
-public:
+class Supervisor {public:
     explicit Supervisor(PluginSpec spec);
     ~Supervisor();
 

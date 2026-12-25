@@ -20,6 +20,13 @@ find_package(nlohmann_json CONFIG REQUIRED)
 
 add_library(plugin_host_core STATIC
     PluginSupervisor.cpp
+    CapabilityRegistry.cpp
+    SettingsStore.cpp
+    HttpClient.cpp
+    download/DownloadProtocol.cpp
+    capabilities/UtilityCaps.cpp
+    capabilities/HttpCaps.cpp
+    capabilities/AppFaceCaps.cpp
 )
 
 target_compile_features(plugin_host_core PUBLIC cxx_std_17)
@@ -27,8 +34,13 @@ target_include_directories(plugin_host_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(plugin_host_core PUBLIC nlohmann_json::nlohmann_json Threads::Threads)
 target_compile_definitions(plugin_host_core PUBLIC _CRT_SECURE_NO_WARNINGS=1)
 
+if(MSVC)
+    # Sources are UTF-8; keeps the compiler from warning about the Chinese comments in the headers.
+    target_compile_options(plugin_host_core PUBLIC /utf-8)
+endif()
+
 if(WIN32)
-    target_link_libraries(plugin_host_core PUBLIC ws2_32)
+    target_link_libraries(plugin_host_core PUBLIC ws2_32 winhttp crypt32)
 endif()
 
 if(PH_BUILD_TOOLS)
@@ -38,18 +50,22 @@ if(PH_BUILD_TOOLS)
     add_executable(plugin_smoke tools/plugin_smoke/main.cpp)
     target_link_libraries(plugin_smoke PRIVATE plugin_host_core)
 
+    add_executable(capability_smoke tools/capability_smoke/main.cpp)
+    target_link_libraries(capability_smoke PRIVATE plugin_host_core)
+
     # The smoke test finds the chaos plugin next to itself.
     add_dependencies(plugin_smoke chaos_plugin)
     if(MSVC)
-        set_target_properties(plugin_smoke chaos_plugin PROPERTIES
+        set_target_properties(plugin_smoke chaos_plugin capability_smoke PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
         foreach(config ${CMAKE_CONFIGURATION_TYPES})
             string(TOUPPER ${config} config_upper)
-            set_target_properties(plugin_smoke chaos_plugin PROPERTIES
+            set_target_properties(plugin_smoke chaos_plugin capability_smoke PROPERTIES
                 RUNTIME_OUTPUT_DIRECTORY_${config_upper} ${CMAKE_CURRENT_BINARY_DIR})
         endforeach()
     endif()
 
     enable_testing()
     add_test(NAME plugin_smoke COMMAND plugin_smoke $<TARGET_FILE:chaos_plugin>)
+    add_test(NAME capability_smoke COMMAND capability_smoke)
 endif()
