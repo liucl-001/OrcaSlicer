@@ -85,3 +85,16 @@
 先补 **Prepare 工具条的 9 个按钮**（3、5、6、7、8、9 需要服务端接口），再补 **右侧 Global 设置树**（`preset.schema` + `config.get/set`），最后补 **Preview 图例与统计**。理由：前两者决定「这个软件能不能干活」，后者决定「好不好用」。
 
 界面上的每个按钮都必须在这张表里有行；表里 `缺` 的按钮要么禁用并注明缺哪个接口，要么先不上。
+
+## 本轮已补齐的行（对应上表的「缺」）
+
+| 原版能力 | 现状 | 落点 |
+| --- | --- | --- |
+| 多盘列表（PartPlate 条带） | 有 | `web/src/components/PlateBar.vue`，`plate.list/add/duplicate/remove/rename/select` |
+| 多打印机选择 | 有 | `web/src/components/PrinterPage.vue`，`printer.list` + `preset.set` |
+| 耗材槽位与颜色 | 有 | `web/src/components/FilamentPage.vue`，`filament.slots/set`；逐对象 `object.set_filament` |
+| 设置树（Global / Materials / Printer） | 有 | `web/src/components/SettingsTree.vue`，`preset.schema` + `config.get/set{scope:'preset'}` |
+| 预览图例分色 | 有 | `web/src/lib/roles.ts` + `PreviewBar.vue`，`toolpath.preview` 按角色分组，图例可开关 |
+| Preview 按角色着色 | 有 | `web/src/composables/workbench.ts:showToolpath` + `scene.ts:toolpathPaths` |
+| G-code 内嵌预览图 | 半 | `gcode.thumbnail` 能解析并显示；服务自己切出的 G-code 不带图，原因见 decisions.md D-016 |
+| 层页逐层参数 | 缺 | 等 `layer.edit`；工具条「层高」保持禁用 |
