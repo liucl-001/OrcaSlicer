@@ -17,9 +17,10 @@ import {
   overhangGeometry,
   seamPoints,
   supportGeometry,
+  toolpathPaths,
   unionBox,
 } from '../src/lib/scene'
-import type { BBox, BedInfo, LayerPreview, MeshInfo, SeamPreview } from '../src/lib/slicer'
+import type { BBox, BedInfo, LayerPreview, MeshInfo, SeamPreview, ToolpathPreview } from '../src/lib/slicer'
 
 const bed: BedInfo = {
   plate: 1,
@@ -73,6 +74,48 @@ describe('meshGeometry', () => {
     expect(geometry.getAttribute('position').count).toBe(4)
     expect(geometry.getIndex()?.count).toBe(12)
     expect(geometry.boundingBox?.max.toArray()).toEqual([1, 1, 1])
+  })
+})
+
+describe('toolpathPaths', () => {
+  const preview: ToolpathPreview = {
+    layer_count: 2,
+    roles: [
+      { id: 1, name: 'external_perimeter' },
+      { id: 4, name: 'internal_infill' },
+    ],
+    layers: [
+      { index: 0, layer_id: 0, z: 0.2, roles: { '1': [0, 0, 10, 0], '4': [0, 5, 10, 5] } },
+      { index: 1, layer_id: 1, z: 0.4, roles: { '1': [0, 1, 10, 1] } },
+    ],
+  }
+
+  it('builds one geometry per role', () => {
+    const parts = toolpathPaths(preview)
+    expect(parts.map((part) => part.id).sort()).toEqual([1, 4])
+  })
+
+  it('puts each segment at its own layer height', () => {
+    const wall = toolpathPaths(preview).find((part) => part.id === 1)!
+    const positions = wall.geometry.getAttribute('position')
+    // two layers × one segment × two vertices
+    expect(positions.count).toBe(4)
+    expect(positions.getZ(0)).toBeCloseTo(0.2)
+    expect(positions.getZ(2)).toBeCloseTo(0.4)
+  })
+
+  it('stops at the layer limit so the slider builds the print up', () => {
+    const wall = toolpathPaths(preview, 1).find((part) => part.id === 1)!
+    expect(wall.geometry.getAttribute('position').count).toBe(2)
+  })
+
+  it('leaves out a role the legend switched off', () => {
+    const parts = toolpathPaths(preview, Number.POSITIVE_INFINITY, { 4: false })
+    expect(parts.map((part) => part.id)).toEqual([1])
+  })
+
+  it('returns nothing when every role is hidden', () => {
+    expect(toolpathPaths(preview, Number.POSITIVE_INFINITY, { 1: false, 4: false })).toEqual([])
   })
 })
 

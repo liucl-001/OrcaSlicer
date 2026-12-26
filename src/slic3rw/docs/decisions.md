@@ -225,3 +225,13 @@ wx）、`pluginhost`（PSL）、`slic3rw_studio`（PSL，含 transport 与 web�
 **已做的修补**：`src/libslic3r/Config.hpp` 给 `ConfigOptionEnumsGenericTempl` 加一个同类型 `operator==`（精确匹配胜过两个需要转换的候选），带注释说明原因。语义与原实现一致。
 
 **影响**：改这个头会触发 libslic3r 整体重编；以后再遇到同类问题，先判断"是我们写错"还是"上游在 C++17 下的隐性二义"，后者才修上游，并且只修到能编过。
+
+---
+
+## D-016 无头进程里不生成 G-code 缩略图
+
+**决定**：`slice.start` 在导出前清掉 plater 的 thumbnail 回调，无头进程不写 `THUMBNAIL` 块；`gcode.thumbnail` 只解析已经带缩略图的 G-code，并在 `found:false` 时说明原因。
+
+**理由**：`Plater` 的缩略图回调是在切片线程里通过 3D 画布渲染的，而这个进程没有可见窗口，画布背后没有 OpenGL 上下文。只要打印机预设写了 `thumbnails`（如 `300x300/PNG`），切片到 "Generating G-code 80%" 就会解引用空上下文，整个服务以 `0xc0000005`（偏移 0）退出——实测复现两次（15:35:25、15:36:02），Windows 应用日志可查。切掉回调后同一路径稳定完成，G-code 只是少一段注释块。
+
+**代价**：服务自己切出的 G-code 不带预览图。要和 GUI 的 G-code 逐字节一致，本来也不能带一份自己另渲染的图；等以后有了离屏 GL 上下文再补。

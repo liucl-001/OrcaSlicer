@@ -215,3 +215,85 @@ export interface JobResult {
   job: string
   result?: { files: { path: string; plate: number; size: number }[] }
 }
+
+/** A printer as the plate view needs it: enough to tell two machines apart and to draw their bed. */
+export interface PrinterInfo {
+  name: string
+  model: string
+  source: 'system' | 'user'
+  selected: boolean
+  bed: [number, number]
+  printable_height: number
+  nozzles: number[]
+}
+
+export interface PrintersList {
+  printers: PrinterInfo[]
+  selected: string
+}
+
+/** One filament slot. The colour is the one the plate will actually print with, which is why it often
+ *  differs from the filament preset's own (empty) default. */
+export interface FilamentSlot {
+  index: number
+  name: string
+  type?: string
+  colour?: string
+  nozzle_temp?: number
+  bed_temp?: number
+  density?: number
+  cost?: number
+  spool_weight?: number
+  source?: 'system' | 'user'
+}
+
+export interface FilamentSlots {
+  slots: FilamentSlot[]
+  extruders: number
+  nozzles: number
+}
+
+/** One row of a settings page, straight from ConfigOptionDef in PrintConfig.cpp. */
+export interface PresetOption {
+  key: string
+  label: string
+  full_label?: string
+  tooltip: string
+  category: string
+  sidetext: string
+  type: string
+  mode: number
+  readonly: boolean
+  min: number
+  max: number
+  default?: string
+  enum_values?: string[]
+}
+
+export interface PresetSchema {
+  kind: SettingsKind
+  count: number
+  options: PresetOption[]
+}
+
+export type SettingsKind = 'process' | 'filament' | 'printer'
+
+/** The sliced toolpaths, split per layer and per extrusion role, the way the wx Preview legend
+ *  splits its colours. Segments are flat x1,y1,x2,y2 like the layer preview. */
+export interface ToolpathPreview {
+  layers: { index: number; layer_id: number; z: number; roles: Record<string, number[]> }[]
+  layer_count: number
+  roles: { id: number; name: string }[]
+}
+
+/** The PNG the G-code carries, already base64: it is a real PNG file, not a bitmap that needs
+ *  re-encoding, so it goes straight into a data URI. */
+export interface GcodeThumbnail {
+  found: boolean
+  width?: number
+  height?: number
+  declared_bytes?: number
+  mime?: string
+  base64?: string
+  reason?: string
+}

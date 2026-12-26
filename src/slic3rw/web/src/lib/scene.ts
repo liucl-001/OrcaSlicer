@@ -7,7 +7,7 @@
 // builders here (rather than inside the component) means they can be unit-tested without a canvas.
 
 import * as THREE from 'three'
-import type { BBox, BedInfo, LayerPreview, MeshInfo, SeamPreview, SupportVolume } from './slicer'
+import type { BBox, BedInfo, LayerPreview, MeshInfo, SeamPreview, SupportVolume, ToolpathPreview } from './slicer'
 
 export function bedOutline(bed: BedInfo): THREE.BufferGeometry {
   const points = bed.shape.map(([x, y]) => new THREE.Vector3(x, y, 0))
@@ -63,6 +63,36 @@ function appendSegments(target: number[], flat: number[] | undefined, z: number)
   for (let i = 0; i + 3 < flat.length; i += 4) {
     target.push(flat[i], flat[i + 1], z, flat[i + 2], flat[i + 3], z)
   }
+}
+
+/** Toolpaths split per extrusion role, one geometry each so the legend can switch roles on and off
+ *  without rebuilding the rest. Only the layers up to `limit` are contributed, which is how the
+ *  layer slider shows a print being built instead of the whole finished object at once. */
+export function toolpathPaths(
+  preview: ToolpathPreview,
+  limit = Number.POSITIVE_INFINITY,
+  visible: Record<number, boolean> = {},
+): { id: number; geometry: THREE.BufferGeometry }[] {
+  const buffers = new Map<number, number[]>()
+  let index = 0
+  for (const layer of preview.layers) {
+    index++
+    if (index > limit) break
+    for (const [key, flat] of Object.entries(layer.roles)) {
+      const id = Number(key)
+      if (visible[id] === false) continue
+      const target = buffers.get(id) ?? []
+      appendSegments(target, flat, layer.z)
+      buffers.set(id, target)
+    }
+  }
+  const out: { id: number; geometry: THREE.BufferGeometry }[] = []
+  for (const [id, values] of buffers) {
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(values, 3))
+    out.push({ id, geometry })
+  }
+  return out
 }
 
 /** Seam points as a geometry. They sit a hair above the layer the service reported, so they read as

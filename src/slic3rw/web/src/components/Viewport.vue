@@ -4,11 +4,11 @@
      See the LICENSE file in src/slic3rw for the full text. -->
 <script setup lang="ts">
 // The 3D view. It draws the bed, the objects and the layer paths the service returned, in the
-// service's own coordinates — no scaling, no re-centring, no second opinion about where a part is.
+// service's own coordinates �?no scaling, no re-centring, no second opinion about where a part is.
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import type { BBox, BedInfo, LayerPreview, MeshInfo, SeamPreview, SupportVolume } from '../lib/slicer'
+import type { BBox, BedInfo, LayerPreview, MeshInfo, SeamPreview, SupportVolume, ToolpathPreview } from '../lib/slicer'
 import {
   bedOutline,
   bedPlate,
@@ -18,12 +18,20 @@ import {
   overhangGeometry,
   seamPoints,
   supportGeometry,
+  toolpathPaths,
 } from '../lib/scene'
+import { roleStyle } from '../lib/roles'
 
 const props = defineProps<{
   bed: BedInfo | null
   meshes: MeshInfo[]
   layers: LayerPreview | null
+  /** The sliced toolpaths, drawn per extrusion role. Null unless the toolpath preview is on. */
+  toolpath: ToolpathPreview | null
+  /** Layers of the toolpath to draw; the layer slider drives it so a print builds up as it slides. */
+  toolpathLimit: number
+  /** Role id �?visible. A role the legend switched off is simply not built. */
+  roleVisible: Record<number, boolean>
   seam: SeamPreview | null
   /** Facet indices into each object's merged mesh, keyed by object id. */
   overhang: Record<number, number[]> | null
@@ -45,6 +53,7 @@ let resizeObserver: ResizeObserver | null = null
 const bedGroup = new THREE.Group()
 const objectGroup = new THREE.Group()
 const layerGroup = new THREE.Group()
+const toolpathGroup = new THREE.Group()
 const markerGroup = new THREE.Group()
 const gridGroup = new THREE.Group()
 
@@ -132,8 +141,7 @@ function buildObjects(meshes: MeshInfo[]) {
   }
 }
 
-function buildLayers(preview: LayerPreview | null, showTravel: boolean) {
-  disposeGroup(layerGroup)
+function buildLayers(preview: LayerPreview | null, showTravel: boolean) {  disposeGroup(layerGroup)
   if (!preview) return
   const paths = layerPaths(preview)
   layerGroup.add(new THREE.LineSegments(paths.extrusion, new THREE.LineBasicMaterial({ color: 0x54c1ff })))
@@ -142,6 +150,23 @@ function buildLayers(preview: LayerPreview | null, showTravel: boolean) {
     layerGroup.add(
       new THREE.LineSegments(paths.travel, new THREE.LineBasicMaterial({ color: 0x4a4a4a, transparent: true, opacity: 0.5 })),
     )
+}
+
+/** One line group per extrusion role, coloured the way the legend colours it. Rebuilding the whole
+ *  group on every toggle is fine: the geometries are a few hundred thousand floats, not millions, and
+ *  an incremental update would have to track which role changed. */
+function buildToolpath(
+  preview: ToolpathPreview | null,
+  limit: number,
+  visible: Record<number, boolean>,
+) {
+  disposeGroup(toolpathGroup)
+  if (!preview) return
+  for (const part of toolpathPaths(preview, limit, visible)) {
+    const role = preview.roles.find((r) => r.id === part.id)
+    const style = roleStyle(role?.name ?? String(part.id), part.id)
+    toolpathGroup.add(new THREE.LineSegments(part.geometry, new THREE.LineBasicMaterial({ color: style.colour })))
+  }
 }
 
 /** Seam markers, overhang facets and support volumes ride in their own group so switching previews
@@ -235,7 +260,7 @@ onMounted(() => {
   if (!host.value) return
   scene = new THREE.Scene()
   scene.background = new THREE.Color(0x14171c)
-  scene.add(bedGroup, objectGroup, layerGroup, markerGroup, gridGroup)
+  scene.add(bedGroup, objectGroup, layerGroup, toolpathGroup, markerGroup, gridGroup)
 
   scene.add(new THREE.AmbientLight(0xffffff, 1.2))
   const key = new THREE.DirectionalLight(0xffffff, 2.0)
@@ -286,6 +311,7 @@ onBeforeUnmount(() => {
   disposeGroup(bedGroup)
   disposeGroup(objectGroup)
   disposeGroup(layerGroup)
+  disposeGroup(toolpathGroup)
   disposeGroup(markerGroup)
   renderer?.dispose()
   renderer?.domElement.remove()
@@ -296,6 +322,11 @@ onBeforeUnmount(() => {
 watch(() => props.bed, (bed) => { buildBed(bed); buildGrid(bed); fit() }, { immediate: true })
 watch(() => props.meshes, (meshes) => { buildObjects(meshes); fit() }, { deep: false })
 watch(() => [props.layers, props.showTravel] as const, ([layers, travel]) => buildLayers(layers, travel))
+watch(
+  () => [props.toolpath, props.toolpathLimit, props.roleVisible] as const,
+  ([toolpath, limit, visible]) => buildToolpath(toolpath, limit, visible),
+  { deep: true },
+)
 watch(
   () => [props.seam, props.overhang, props.supports, props.meshes] as const,
   ([seam, overhang, supports, meshes]) => buildMarkers(seam, overhang, supports, meshes),

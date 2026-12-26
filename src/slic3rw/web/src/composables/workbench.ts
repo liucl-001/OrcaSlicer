@@ -12,13 +12,20 @@ import {
   SlicerClient,
   type BedInfo,
   type DocumentState,
+  type FilamentSlot,
+  type FilamentSlots,
+  type GcodeThumbnail,
   type LayerPreview,
   type MeshInfo,
   type PlateInfo,
   type PresetLists,
+  type PresetSchema,
+  type PrinterInfo,
   type SeamPreview,
+  type SettingsKind,
   type SupportVolume,
   type SupportsPreview,
+  type ToolpathPreview,
 } from '../lib/slicer'
 
 /** The three tabs of the wx app that have nothing to do with slicing (Device, Calibration) are not
@@ -28,7 +35,7 @@ export type Stage = 'prepare' | 'preview'
 /** Right-hand parameter pages, in the order TabCtrl shows them. */
 export type ParamPage = 'global' | 'objects' | 'layer' | 'filament' | 'printer'
 
-export type PreviewKind = 'none' | 'layer' | 'seam' | 'overhang' | 'supports'
+export type PreviewKind = 'none' | 'layer' | 'toolpath' | 'seam' | 'overhang' | 'supports'
 
 export interface LogLine {
   time: string
@@ -70,12 +77,27 @@ export function useWorkbench() {
 
   const previewKind = ref<PreviewKind>('none')
   const preview = ref<LayerPreview | null>(null)
+  const toolpath = ref<ToolpathPreview | null>(null)
+  const roleVisible = ref<Record<number, boolean>>({})
+  const thumbnail = ref<GcodeThumbnail | null>(null)
   const seam = ref<SeamPreview | null>(null)
   const overhangFaces = ref<Record<number, number[]> | null>(null)
   const supports = ref<SupportVolume[]>([])
   const layerLimit = ref(0)
   const showTravel = ref(false)
   const previewBusy = ref(false)
+
+  const printers = ref<PrinterInfo[]>([])
+  const slots = ref<FilamentSlot[]>([])
+  const extruders = ref(0)
+  const nozzles = ref(0)
+
+  const schema = ref<PresetSchema | null>(null)
+  const schemaKind = ref<SettingsKind>('process')
+  const schemaQuery = ref('')
+  const configValues = ref<Record<string, unknown>>({})
+
+  const plateName = ref('')
 
   const log = ref<LogLine[]>([])
 
@@ -124,10 +146,25 @@ export function useWorkbench() {
     filament.value = state.value?.presets.filaments[0] ?? ''
   }
 
+  /** Machines, filament slots and the settings rows all describe the same preset bundle, so they are
+   *  loaded together: switching a printer changes which machine the plate draws and how many slots
+   *  exist, and a settings edit changes the values the rows show. */
+  async function refreshMachine() {
+    const machines = await client.call<{ printers: PrinterInfo[]; selected: string }>('printer.list')
+    printers.value = machines.printers
+    printer.value = machines.selected
+    const loaded = await client.call<FilamentSlots>('filament.slots')
+    slots.value = loaded.slots
+    extruders.value = loaded.extruders
+    nozzles.value = loaded.nozzles
+    await loadSettings(schemaKind.value)
+  }
+
   async function connect() {
     try {
       await refreshDocument()
       await refreshPresets()
+      await refreshMachine()
       connected.value = true
       note('已连接切片服务')
     } catch (e) {
@@ -280,6 +317,35 @@ export function useWorkbench() {
     })
   }
 
+  /** The plate strip: the wx app's PartPlate list has exactly these four verbs, and a copy is how a
+   *  second plate gets a starting point instead of an empty bed. */
+  function duplicatePlate(plate: number) {
+    void run(async () => {
+      const out = await client.call<{ plate: number; plates: number }>('plate.duplicate', { plate })
+      await refreshDocument()
+      note(`已复制为盘 ${out.plate}（共 ${out.plates} 盘）`)
+    })
+  }
+
+  function removePlate(plate: number) {
+    void run(async () => {
+      const out = await client.call<{ plates: number }>('plate.remove', { plate })
+      clearPreview()
+      await refreshDocument()
+      note(`已删除盘 ${plate}（剩 ${out.plates} 盘）`)
+    })
+  }
+
+  function renamePlate(plate: number, name: string) {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    void run(async () => {
+      await client.call('plate.rename', { plate, name: trimmed })
+      await refreshDocument()
+      note(`盘 ${plate} 改名为「${trimmed}」`)
+    })
+  }
+
   // ---- presets -------------------------------------------------------------------------------
 
   function applyPresets() {
@@ -289,7 +355,66 @@ export function useWorkbench() {
         process: process.value,
         filament: filament.value,
       })
+      clearPreview()
+      await refreshDocument()
+      await refreshMachine()
       note('已切换预设')
+    })
+  }
+
+  function choosePrinter(name: string) {
+    printer.value = name
+    applyPresets()
+  }
+
+  function setSlot(slot: number, name: string) {
+    if (!name) return
+    void run(async () => {
+      await client.call('filament.set', { slot, name })
+      await refreshMachine()
+      await refreshDocument()
+      note(`槽 ${slot} 换成 ${name}`)
+    })
+  }
+
+  function setObjectFilament(id: number, filamentIndex: number) {
+    void run(async () => {
+      await client.call('object.set_filament', { id, filament: filamentIndex })
+      note(`对象 #${id} 改用槽 ${filamentIndex}`)
+    })
+  }
+
+  // ---- settings ------------------------------------------------------------------------------
+
+  async function loadSettings(kind: SettingsKind) {
+    schemaKind.value = kind
+    const loaded = await client.call<PresetSchema>('preset.schema', { kind })
+    schema.value = loaded
+    const values = await client.call<{ config: Record<string, unknown> }>('config.get', {
+      scope: 'preset',
+      kind,
+    })
+    configValues.value = values.config
+  }
+
+  function switchSettings(kind: SettingsKind) {
+    void run(async () => {
+      await loadSettings(kind)
+      note(`已载入${kind === 'process' ? '工艺' : kind === 'filament' ? '材料' : '打印机'}设置（${schema.value?.count ?? 0} 项）`)
+    })
+  }
+
+  /** One row changed. The write goes to the preset being edited, which is what makes a printer-only
+   *  option (bed size, thumbnails) actually take effect. */
+  function setOption(key: string, value: string | number | boolean) {
+    void run(async () => {
+      await client.call('config.set', {
+        scope: 'preset',
+        kind: schemaKind.value,
+        config: { [key]: value },
+      })
+      configValues.value = { ...configValues.value, [key]: value }
+      note(`${key} = ${String(value)}`)
     })
   }
 
@@ -346,9 +471,11 @@ export function useWorkbench() {
       gcodePath.value = result.result.files[0]?.path ?? ''
       note(`切片完成：${gcodePath.value}`)
       // Slicing is what makes the preview meaningful, so step into it the way the wx app does when
-      // it switches to the Preview tab after a slice.
+      // it switches to the Preview tab after a slice — and pick up the thumbnail the G-code now
+      // carries.
       stage.value = 'preview'
-      await showLayers()
+      await showToolpath()
+      await loadThumbnail()
     } catch (e) {
       fail(e)
     }
@@ -359,9 +486,50 @@ export function useWorkbench() {
   function clearPreview() {
     previewKind.value = 'none'
     preview.value = null
+    toolpath.value = null
     seam.value = null
     overhangFaces.value = null
     supports.value = []
+  }
+
+  /** The Preview tab's default view in the wx app: the sliced toolpaths, coloured by extrusion role.
+   *  This is the view the legend switches roles on and off in. */
+  async function showToolpath() {
+    const doc = state.value
+    if (!doc) return
+    previewBusy.value = true
+    previewKind.value = 'toolpath'
+    try {
+      const full = await client.call<ToolpathPreview>('toolpath.preview', {})
+      toolpath.value = full
+      layerLimit.value = full.layer_count
+      // Every role the slice produced starts visible: the wx legend opens with all colours on, and
+      // a switch that starts everything hidden would show an empty plate after slicing.
+      const visible: Record<number, boolean> = {}
+      for (const role of full.roles) visible[role.id] = true
+      roleVisible.value = visible
+      note(`工具路径：${full.layer_count} 层 / ${full.roles.length} 种角色`)
+    } catch (e) {
+      fail(e)
+    } finally {
+      previewBusy.value = false
+    }
+  }
+
+  function toggleRole(id: number) {
+    roleVisible.value = { ...roleVisible.value, [id]: !roleVisible.value[id] }
+  }
+
+  /** The picture the G-code carries. The service hands back the PNG bytes as base64, so it needs no
+   *  decoding and no second render of the plate. */
+  async function loadThumbnail() {
+    try {
+      thumbnail.value = await client.call<GcodeThumbnail>('gcode.thumbnail', {})
+      if (!thumbnail.value.found)
+        note(`G-code 里没有预览图：${thumbnail.value.reason ?? '未知原因'}`)
+    } catch (e) {
+      fail(e)
+    }
   }
 
   async function showLayers() {
@@ -513,12 +681,25 @@ export function useWorkbench() {
     outDir,
     previewKind,
     preview,
+    toolpath,
+    roleVisible,
+    thumbnail,
     seam,
     overhangFaces,
     supports,
     layerLimit,
     showTravel,
     previewBusy,
+    printers,
+    printerSelected: printer,
+    slots,
+    extruders,
+    nozzles,
+    schema,
+    schemaKind,
+    schemaQuery,
+    configValues,
+    plateName,
     log,
     // derived
     shownLayers,
@@ -539,11 +720,22 @@ export function useWorkbench() {
     selectObject,
     addPlate,
     selectPlate,
+    duplicatePlate,
+    removePlate,
+    renamePlate,
     applyPresets,
+    choosePrinter,
+    setSlot,
+    setObjectFilament,
+    switchSettings,
+    setOption,
     slice,
     cancel,
     clearPreview,
     showLayers,
+    showToolpath,
+    toggleRole,
+    loadThumbnail,
     showSeam,
     showOverhang,
     showSupports,

@@ -11,6 +11,7 @@
 // picker for a path on the service's disk, so a path has to be typed until the service grows a browse
 // endpoint. It is marked as a stand-in rather than dressed up as the real thing.
 import { computed, onMounted } from 'vue'
+import PlateBar from './components/PlateBar.vue'
 import PreviewBar from './components/PreviewBar.vue'
 import RightPanel from './components/RightPanel.vue'
 import ToolColumn from './components/ToolColumn.vue'
@@ -51,6 +52,9 @@ onMounted(() => wb.start())
           :bed="wb.bed.value"
           :meshes="wb.meshes.value"
           :layers="layersShown"
+          :toolpath="wb.previewKind.value === 'toolpath' ? wb.toolpath.value : null"
+          :toolpath-limit="wb.layerLimit.value"
+          :role-visible="wb.roleVisible.value"
           :seam="wb.previewKind.value === 'seam' ? wb.seam.value : null"
           :overhang="wb.previewKind.value === 'overhang' ? wb.overhangFaces.value : null"
           :supports="wb.previewKind.value === 'supports' ? wb.supports.value : []"
@@ -60,27 +64,27 @@ onMounted(() => wb.start())
         <div class="stage-label">{{ wb.stage.value === 'prepare' ? '准备' : '预览' }}</div>
       </div>
 
-      <RightPanel
-        v-model:page="wb.page.value"
-        v-model:move="wb.move.value"
-        v-model:rotate-deg="wb.rotateDeg.value"
-        v-model:scale-factor="wb.scaleFactor.value"
-        :state="wb.state.value"
-        :plates="wb.plates.value"
-        :selected="wb.selected.value"
-        :busy="wb.busy.value"
-        @select="wb.selectObject"
-        @remove="wb.removeObject"
-        @duplicate="wb.duplicate"
-        @apply-move="wb.applyMove"
-        @apply-rotate="wb.applyRotate"
-        @apply-scale="wb.applyScale"
-      />
+      <RightPanel :wb="wb" />
     </div>
+
+    <PlateBar
+      :plates="wb.plates.value"
+      :busy="wb.busy.value"
+      :name="wb.plateName.value"
+      @update:name="wb.plateName.value = $event"
+      @add="wb.addPlate"
+      @select="wb.selectPlate"
+      @duplicate="wb.duplicatePlate"
+      @remove="wb.removePlate"
+      @rename="wb.renamePlate"
+    />
 
     <PreviewBar
       :kind="wb.previewKind.value"
       :preview="wb.preview.value"
+      :toolpath="wb.toolpath.value"
+      :role-visible="wb.roleVisible.value"
+      :thumbnail="wb.thumbnail.value"
       :layer-limit="wb.layerLimit.value"
       :current-z="wb.currentLayerZ.value"
       :show-travel="wb.showTravel.value"
@@ -92,9 +96,11 @@ onMounted(() => wb.start())
       @update:layer-limit="wb.layerLimit.value = $event"
       @update:show-travel="wb.showTravel.value = $event"
       @layers="wb.showLayers"
+      @toolpath="wb.showToolpath"
       @seam="wb.showSeam"
       @overhang="wb.showOverhang"
       @supports="wb.showSupports"
+      @toggle-role="wb.toggleRole"
       @off="wb.clearPreview"
     />
 

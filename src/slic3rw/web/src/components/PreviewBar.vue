@@ -4,18 +4,22 @@
 // See the LICENSE file in src/slic3rw for the full text.
 
 <script setup lang="ts">
-// The bottom strip of the wx Preview tab: the layer slider, the preview options and the legend.
-// The legend in the wx app is built from the extrusion roles the G-code processor produced. The
-// service currently returns one undifferentiated "extrusion" stream, so the legend can only show
-// what exists plus what it is waiting for — inventing role colours the data cannot back would be
-// worse than an empty legend.
-
-import type { LayerPreview } from '../lib/slicer'
+// The bottom strip of the wx Preview tab: the layer slider, the preview options, the legend and the
+// picture the G-code carries.
+//
+// Unlike the first cut of this bar, the legend is now built from the roles the sliced result really
+// contains (toolpath.preview reports them), and clicking an entry hides that role — the same thing
+// the wx legend's checkboxes do.
+import type { GcodeThumbnail, LayerPreview, ToolpathPreview } from '../lib/slicer'
+import { legendFor } from '../lib/roles'
 import type { PreviewKind } from '../composables/workbench'
 
-defineProps<{
+const props = defineProps<{
   kind: PreviewKind
   preview: LayerPreview | null
+  toolpath: ToolpathPreview | null
+  roleVisible: Record<number, boolean>
+  thumbnail: GcodeThumbnail | null
   layerLimit: number
   currentZ: number | null
   showTravel: boolean
@@ -30,15 +34,18 @@ const emit = defineEmits<{
   (e: 'update:layerLimit', value: number): void
   (e: 'update:showTravel', value: boolean): void
   (e: 'layers'): void
+  (e: 'toolpath'): void
   (e: 'seam'): void
   (e: 'overhang'): void
   (e: 'supports'): void
   (e: 'off'): void
+  (e: 'toggle-role', id: number): void
 }>()
 
 /** One handler per mode, so the emit stays typed instead of switching on a string. */
 function pick(id: PreviewKind) {
   if (id === 'layer') emit('layers')
+  else if (id === 'toolpath') emit('toolpath')
   else if (id === 'seam') emit('seam')
   else if (id === 'overhang') emit('overhang')
   else if (id === 'supports') emit('supports')
@@ -46,16 +53,32 @@ function pick(id: PreviewKind) {
 }
 
 const modes: { id: PreviewKind; title: string }[] = [
+  { id: 'toolpath', title: '工具路径' },
   { id: 'layer', title: '层' },
   { id: 'seam', title: '接缝' },
   { id: 'overhang', title: '悬垂' },
   { id: 'supports', title: '支撑' },
 ]
+
+const legend = () => legendFor(props.toolpath?.roles ?? [])
+const dataUri = (thumb: GcodeThumbnail) => `data:${thumb.mime ?? 'image/png'};base64,${thumb.base64 ?? ''}`
 </script>
 
 <template>
   <footer class="previewbar">
-    <div class="slider" v-if="kind === 'layer' && preview">
+    <div class="slider" v-if="kind === 'toolpath' && toolpath">
+      <span class="label">第 {{ layerLimit }} / {{ toolpath.layer_count }} 层</span>
+      <input
+        type="range"
+        min="1"
+        :max="toolpath.layer_count"
+        :value="layerLimit"
+        data-control="layer-slider"
+        @input="emit('update:layerLimit', Number(($event.target as HTMLInputElement).value))"
+      />
+      <span class="label">Z {{ toolpath.layers[layerLimit - 1]?.z.toFixed(2) ?? '—' }} mm</span>
+    </div>
+    <div class="slider" v-else-if="kind === 'layer' && preview">
       <span class="label">第 {{ layerLimit }} / {{ preview.layer_count }} 层</span>
       <input
         type="range"
@@ -98,12 +121,29 @@ const modes: { id: PreviewKind; title: string }[] = [
       </label>
     </div>
 
-    <div class="legend">
+    <div v-if="kind === 'toolpath' && toolpath" class="legend">
+      <button
+        v-for="item in legend()"
+        :key="item.id"
+        class="item"
+        :class="{ off: roleVisible[item.id] === false }"
+        :data-role="item.name"
+        :title="`${item.label}：点击隐藏/显示`"
+        @click="emit('toggle-role', item.id)"
+      >
+        <i class="swatch" :style="{ background: item.colour }" />{{ item.label }}
+      </button>
+    </div>
+    <div v-else class="legend">
       <span class="item"><i class="swatch extrusion" />挤出</span>
       <span class="item"><i class="swatch support" />支撑</span>
       <span class="item"><i class="swatch travel" />空驶</span>
-      <span class="item todo" title="需 layer.preview 按角色分色，或 estimate/job.stats">图例分色 + 时间/材料统计：待接口</span>
     </div>
+
+    <figure v-if="thumbnail?.found" class="thumb" data-control="gcode-thumbnail" title="G-code 内嵌预览图">
+      <img :src="dataUri(thumbnail)" :alt="`G-code 预览图 ${thumbnail.width}×${thumbnail.height}`" />
+      <figcaption>{{ thumbnail.width }}×{{ thumbnail.height }}</figcaption>
+    </figure>
   </footer>
 </template>
 
@@ -179,8 +219,10 @@ const modes: { id: PreviewKind; title: string }[] = [
 
 .legend {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  max-width: 46%;
   font-size: 11px;
   color: #8b95a3;
 }
@@ -189,7 +231,19 @@ const modes: { id: PreviewKind; title: string }[] = [
   display: flex;
   align-items: center;
   gap: 4px;
+  padding: 1px 3px;
+  font-size: 11px;
   white-space: nowrap;
+  color: #8b95a3;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.item.off {
+  opacity: 0.35;
+  text-decoration: line-through;
 }
 
 .swatch {
@@ -210,7 +264,25 @@ const modes: { id: PreviewKind; title: string }[] = [
   background: #6b7280;
 }
 
-.item.todo {
-  color: #6b7280;
+.thumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.thumb img {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  background: #0f1114;
+  border: 1px solid #2c2f36;
+  border-radius: 4px;
+  image-rendering: pixelated;
+}
+
+.thumb figcaption {
+  font-size: 10px;
+  color: #8b95a3;
 }
 </style>

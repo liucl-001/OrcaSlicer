@@ -192,3 +192,23 @@ Still contract-only, and returning `-32601` until implemented: `plate.remove`, `
 - JSON-RPC maps 1:1 onto MCP tools later, so the MCP surface is a naming table, not a second API.
 - One endpoint plus one event stream keeps the studio's client code small, and keeps the transport
   (route ownership, tokens, SSE) the single thing that has to be right.
+
+## 多盘、多打印机、耗材、设置树与工具路径（本轮新增）
+
+| 方法 | 参数 | 结果 |
+| --- | --- | --- |
+| `plate.duplicate` | `{plate}` | `{plate, plates, objects}` — 新盘号从 1 起，objects 是总对象数 |
+| `plate.remove` | `{plate}` | `{plates, current_plate}`；最后一张盘回 `-32004` |
+| `plate.rename` | `{plate,name}` | `{plate,name}` |
+| `printer.list` | — | `{printers:[{name,model,source,selected,bed:[w,h],printable_height,nozzles[]}],selected}`，床尺寸取 `printable_area` 的包围盒 |
+| `filament.slots` | — | `{slots:[{index,name,type,colour,nozzle_temp,bed_temp,density,cost,spool_weight,source}],extruders,nozzles}`；颜色来自盘的 `filament_colour`，不是耗材预设（预设里是空的） |
+| `filament.set` | `{slot,name}` | `{slots,extruders}` |
+| `object.set_filament` | `{id,filament}` | `{id,filament}`，走 `extruder` 选项，同 GUI 用替换上下文 |
+| `preset.schema` | `{kind:process\|filament\|printer}` | `{kind,count,options:[{key,label,full_label?,tooltip,category,sidetext,type,mode,readonly,min,max,default?,enum_values?,enum_labels?,ratio_over?}]}` |
+| `config.get` | `{scope:'preset',kind,slot?}` | `{kind,name,config}` |
+| `config.set` | `{scope:'preset',kind,slot?,config:{}}` | `{scope,kind,applied}`；打印机选项（床、thumbnails）只有写进打印机预设才生效 |
+| `toolpath.preview` | `{plate?,from?,to?}` | `{layers:[{index,layer_id,z,roles:{<roleId>:[x1,y1,x2,y2…]}}],layer_count,roles:[{id,name}]}` |
+| `gcode.thumbnail` | `{path?}` | `{found,width,height,declared_bytes,mime,base64}`，或 `{found:false,reason}` |
+
+`preset.schema` 的 `type` 是 ConfigOptionType 的直译（float / int / percent / bool / enum / string /
+points / floats / strings / bools / …），工作室按这个决定用哪种编辑器，不猜。

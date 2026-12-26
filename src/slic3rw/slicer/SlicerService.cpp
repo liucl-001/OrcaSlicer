@@ -942,6 +942,14 @@ void SlicerService::run_job(std::string job_id, std::vector<int> plates, std::st
                     throw RpcError(-32003, "no object on the plate");
                 if (plater->get_partplate_list().get_curr_plate_index() != plate - 1)
                     plater->select_plate(plate - 1);
+                // The plate thumbnail is rendered through the 3D canvas, and this process has no
+                // visible window, so there is no OpenGL context behind the canvas. Calling that
+                // callback from the slicing thread dereferences it and takes the whole service down
+                // with an access violation (0xc0000005, offset 0), which reproduces whenever a
+                // printer profile asks for thumbnails. Dropping the callback here means the G-code
+                // is written without a THUMBNAIL block instead of the process dying; the option
+                // itself still round-trips through config.get / config.set.
+                plater->background_process().set_thumbnail_cb(Slic3r::ThumbnailsGeneratorCallback());
                 if (!plater->export_gcode_to_file(output, true))
                     throw RpcError(-32003, "cannot start the export");
             });
@@ -1864,7 +1872,9 @@ json SlicerService::gcode_thumbnail(const json &p)
     if (!found || encoded.empty())
         return json{{"path", path},
                     {"found", false},
-                    {"reason", "the G-code carries no thumbnail block; the printer profile's 'thumbnails' option is empty"}};
+                    {"reason",
+                     "the G-code carries no thumbnail block; a windowless service has no OpenGL canvas to render one, "
+                     "so slicing here never writes thumbnails even when the printer profile asks for them"}};
 
     return json{{"path", path},
                 {"found", true},

@@ -7,40 +7,32 @@
 // The parameter panel of the wx app (src/slic3r/GUI/Tab.cpp: TabCtrl over TabPrint / TabPrintObject /
 // TabPrintLayer / TabFilament / TabPrinter), with the same five pages in the same order.
 //
-// Global, Filament and Printer are settings trees driven by the option metadata in PrintConfig.cpp.
-// Rendering them needs the service to publish that metadata (`preset.schema`), so for now those three
-// pages state what is missing instead of showing a hand-written subset — a hand-written subset would
-// drift from the real option set and lie about what the program can do.
+// The Global, Materials and Printer pages are the settings tree driven by preset.schema, exactly as
+// the wx pages are driven by ConfigOptionDef — no hand-written subset. Materials and Printer also
+// carry the page-specific list the wx tab puts above its tree: the filament slots and the machines.
 //
-// The transform block stands in for the canvas gizmos (GLGizmoMove/Rotate/Scale). The values go
+// The transform block stands in for the canvas gizmos (GLGizmoMove/Rotate/Scale); the values go
 // through object.transform, which is the same path the gizmos end up in.
 
-import type { DocumentState, PlateInfo } from '../lib/slicer'
+import FilamentPage from './FilamentPage.vue'
+import PrinterPage from './PrinterPage.vue'
+import SettingsTree from './SettingsTree.vue'
+import { watch } from 'vue'
 import type { ParamPage } from '../composables/workbench'
+import type { useWorkbench } from '../composables/workbench'
 
-defineProps<{
-  page: ParamPage
-  state: DocumentState | null
-  plates: PlateInfo[]
-  selected: number | null
-  move: { x: number; y: number; z: number }
-  rotateDeg: number
-  scaleFactor: number
-  busy: boolean
-}>()
+const props = defineProps<{ wb: ReturnType<typeof useWorkbench> }>()
 
-const emit = defineEmits<{
-  (e: 'update:page', value: ParamPage): void
-  (e: 'update:move', value: { x: number; y: number; z: number }): void
-  (e: 'update:rotateDeg', value: number): void
-  (e: 'update:scaleFactor', value: number): void
-  (e: 'select', id: number): void
-  (e: 'remove', id: number): void
-  (e: 'duplicate'): void
-  (e: 'apply-move'): void
-  (e: 'apply-rotate'): void
-  (e: 'apply-scale'): void
-}>()
+/** Each of the three settings pages edits a different preset, so opening one loads that preset's
+ *  option set and values. The wx tabs do the same switch when they are selected. */
+watch(
+  () => props.wb.page.value,
+  (page) => {
+    const kind = page === 'filament' ? 'filament' : page === 'printer' ? 'printer' : 'process'
+    if (page !== 'objects' && page !== 'layer' && props.wb.schemaKind.value !== kind)
+      props.wb.switchSettings(kind)
+  },
+)
 
 const pages: { id: ParamPage; title: string }[] = [
   { id: 'global', title: '全局' },
@@ -63,31 +55,41 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
         v-for="item in pages"
         :key="item.id"
         class="tab"
-        :class="{ active: page === item.id }"
+        :class="{ active: wb.page.value === item.id }"
         :data-page="item.id"
-        @click="emit('update:page', item.id)"
+        @click="wb.page.value = item.id"
       >
         {{ item.title }}
       </button>
     </nav>
 
-    <!-- Objects: the list, plus the transform values the gizmos would drive. -->
-    <section v-if="page === 'objects'" class="body">
+    <!-- Objects: the list, the transform values the gizmos would drive, and the filament each one
+         prints with. -->
+    <section v-if="wb.page.value === 'objects'" class="body">
       <div class="objects">
-        <div v-if="!state?.objects.length" class="empty">还没有对象</div>
-        <button
-          v-for="object in state?.objects"
+        <div v-if="!wb.state.value?.objects.length" class="empty">还没有对象</div>
+        <div
+          v-for="object in wb.state.value?.objects"
           :key="object.id"
           class="object"
-          :class="{ active: selected === object.id }"
+          :class="{ active: wb.selected.value === object.id }"
           :data-object="object.id"
-          @click="emit('select', object.id)"
+          @click="wb.selectObject(object.id)"
         >
           <span class="name">{{ object.name }}</span>
           <span class="meta">{{ object.volumes }} 体 / {{ object.instances }} 实例</span>
           <span class="meta">{{ box(object.bbox) }} mm</span>
-          <span class="remove" title="移除" @click.stop="emit('remove', object.id)">✕</span>
-        </button>
+          <select
+            class="filament"
+            :data-object-filament="object.id"
+            :disabled="wb.busy.value"
+            @click.stop
+            @change="wb.setObjectFilament(object.id, Number(($event.target as HTMLSelectElement).value))"
+          >
+            <option v-for="n in Math.max(wb.extruders.value, 1)" :key="n" :value="n">槽 {{ n }}</option>
+          </select>
+          <span class="remove" title="移除" @click.stop="wb.removeObject(object.id)">✕</span>
+        </div>
       </div>
 
       <div class="section-title">变换<span class="hint">（原版为画布 gizmo，这里先用数值）</span></div>
@@ -95,27 +97,27 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
         <input
           class="num"
           type="number"
-          :value="move.x"
+          :value="wb.move.value.x"
           title="X"
-          @input="emit('update:move', { ...move, x: Number(($event.target as HTMLInputElement).value) })"
+          @input="wb.move.value = { ...wb.move.value, x: Number(($event.target as HTMLInputElement).value) }"
         />
         <input
           class="num"
           type="number"
-          :value="move.y"
+          :value="wb.move.value.y"
           title="Y"
-          @input="emit('update:move', { ...move, y: Number(($event.target as HTMLInputElement).value) })"
+          @input="wb.move.value = { ...wb.move.value, y: Number(($event.target as HTMLInputElement).value) }"
         />
         <input
           class="num"
           type="number"
-          :value="move.z"
+          :value="wb.move.value.z"
           title="Z"
-          @input="emit('update:move', { ...move, z: Number(($event.target as HTMLInputElement).value) })"
+          @input="wb.move.value = { ...wb.move.value, z: Number(($event.target as HTMLInputElement).value) }"
         />
       </div>
       <div class="row">
-        <button class="btn" :disabled="busy || selected === null" @click="emit('apply-move')">移动</button>
+        <button class="btn" :disabled="wb.busy.value || wb.selected.value === null" @click="wb.applyMove()">移动</button>
         <span class="unit">mm</span>
       </div>
 
@@ -123,11 +125,11 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
         <input
           class="num"
           type="number"
-          :value="rotateDeg"
+          :value="wb.rotateDeg.value"
           title="绕 Z 旋转度数"
-          @input="emit('update:rotateDeg', Number(($event.target as HTMLInputElement).value))"
+          @input="wb.rotateDeg.value = Number(($event.target as HTMLInputElement).value)"
         />
-        <button class="btn" :disabled="busy || selected === null" @click="emit('apply-rotate')">旋转 °</button>
+        <button class="btn" :disabled="wb.busy.value || wb.selected.value === null" @click="wb.applyRotate()">旋转 °</button>
       </div>
 
       <div class="grid-2">
@@ -135,54 +137,104 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
           class="num"
           type="number"
           step="0.1"
-          :value="scaleFactor"
+          :value="wb.scaleFactor.value"
           title="缩放比例"
-          @input="emit('update:scaleFactor', Number(($event.target as HTMLInputElement).value))"
+          @input="wb.scaleFactor.value = Number(($event.target as HTMLInputElement).value)"
         />
-        <button class="btn" :disabled="busy || selected === null" @click="emit('apply-scale')">缩放 ×</button>
+        <button class="btn" :disabled="wb.busy.value || wb.selected.value === null" @click="wb.applyScale()">缩放 ×</button>
       </div>
 
       <div class="row">
-        <button class="btn" :disabled="busy || selected === null" @click="emit('duplicate')">复制一份</button>
+        <button class="btn" :disabled="wb.busy.value || wb.selected.value === null" @click="wb.duplicate()">复制一份</button>
       </div>
 
       <div class="section-title">盘</div>
       <div class="plates">
         <button
-          v-for="plate in plates"
+          v-for="plate in wb.plates.value"
           :key="plate.plate"
           class="plate"
           :class="{ active: plate.current }"
           :data-plate="plate.plate"
+          @click="wb.selectPlate(plate.plate)"
         >
           盘 {{ plate.plate }}<span class="count">{{ plate.objects }}</span>
         </button>
+        <button class="plate" :disabled="wb.busy.value" @click="wb.addPlate()">＋</button>
       </div>
 
       <div class="section-title">缺的接口</div>
       <ul class="todo">
-        <li>逐对象参数：需 <code>config.get</code> / <code>config.set</code></li>
         <li>摆放面 / 切割 / 简化 / 中空：需对应 <code>object.*</code></li>
         <li>支撑、接缝、多色绘制：需 <code>object.set_face_paint</code></li>
       </ul>
     </section>
 
-    <!-- Global / Filament / Printer are the same kind of page: an option tree. -->
-    <section v-else-if="page === 'global' || page === 'filament' || page === 'printer'" class="body">
-      <div class="empty big">
-        <p>这里要放原版那一整套设置树（Global → 工艺 + 材料 + 打印机，逐项带 tooltip、单位、上下限）。</p>
-        <p>手工挑十几项抄上来会跟 <code>PrintConfig.cpp</code> 里的真实选项集脱节，所以先不画。</p>
-        <p>它等的接口是 <code>preset.schema</code>（选项元数据）+ <code>config.get</code> / <code>config.set</code>。</p>
-      </div>
-      <div v-if="page === 'global'" class="section-title">当前预设</div>
-      <dl v-if="page === 'global'" class="kv">
+    <!-- Global: the process settings tree, plus which presets are in force. -->
+    <section v-else-if="wb.page.value === 'global'" class="body">
+      <dl class="kv">
         <dt>打印机</dt>
-        <dd>{{ state?.presets.printer ?? '—' }}</dd>
+        <dd>{{ wb.state.value?.presets.printer ?? '—' }}</dd>
         <dt>工艺</dt>
-        <dd>{{ state?.presets.process ?? '—' }}</dd>
+        <dd>{{ wb.state.value?.presets.process ?? '—' }}</dd>
         <dt>材料</dt>
-        <dd>{{ state?.presets.filaments.join(' / ') || '—' }}</dd>
+        <dd>{{ wb.state.value?.presets.filaments.join(' / ') || '—' }}</dd>
       </dl>
+
+      <SettingsTree
+        :schema="wb.schema.value"
+        :kind="wb.schemaKind.value"
+        :query="wb.schemaQuery.value"
+        :values="wb.configValues.value"
+        :busy="wb.busy.value"
+        @switch="wb.switchSettings"
+        @update:query="wb.schemaQuery.value = $event"
+        @set="wb.setOption"
+      />
+    </section>
+
+    <!-- Materials: the slots the machine can load, then the filament settings tree. -->
+    <section v-else-if="wb.page.value === 'filament'" class="body">
+      <FilamentPage
+        :slots="wb.slots.value"
+        :extruders="wb.extruders.value"
+        :nozzles="wb.nozzles.value"
+        :presets="wb.presets.value?.filament ?? []"
+        :busy="wb.busy.value"
+        @set-slot="wb.setSlot"
+      />
+      <div class="section-title">材料设置</div>
+      <SettingsTree
+        :schema="wb.schema.value"
+        :kind="wb.schemaKind.value"
+        :query="wb.schemaQuery.value"
+        :values="wb.configValues.value"
+        :busy="wb.busy.value"
+        @switch="wb.switchSettings"
+        @update:query="wb.schemaQuery.value = $event"
+        @set="wb.setOption"
+      />
+    </section>
+
+    <!-- Printer: the machines, then the printer settings tree. -->
+    <section v-else-if="wb.page.value === 'printer'" class="body">
+      <PrinterPage
+        :printers="wb.printers.value"
+        :selected="wb.printer.value"
+        :busy="wb.busy.value"
+        @choose="wb.choosePrinter"
+      />
+      <div class="section-title">打印机设置</div>
+      <SettingsTree
+        :schema="wb.schema.value"
+        :kind="wb.schemaKind.value"
+        :query="wb.schemaQuery.value"
+        :values="wb.configValues.value"
+        :busy="wb.busy.value"
+        @switch="wb.switchSettings"
+        @update:query="wb.schemaQuery.value = $event"
+        @set="wb.setOption"
+      />
     </section>
 
     <section v-else class="body">
@@ -198,7 +250,7 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
   display: flex;
   flex-direction: column;
   min-width: 300px;
-  max-width: 340px;
+  max-width: 360px;
   background: #1b1d22;
   border-left: 1px solid #2c2f36;
 }
@@ -262,6 +314,17 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
 .object .meta {
   font-size: 11px;
   color: #8b95a3;
+}
+
+.object .filament {
+  grid-column: 1 / span 2;
+  margin-top: 3px;
+  padding: 2px 4px;
+  font-size: 10px;
+  color: var(--fg);
+  background: #1c1f25;
+  border: 1px solid #333844;
+  border-radius: 4px;
 }
 
 .object .remove {
@@ -351,6 +414,7 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
   background: #22252b;
   border: 1px solid #333844;
   border-radius: 5px;
+  cursor: pointer;
 }
 
 .plate.active {
@@ -395,8 +459,8 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 4px 10px;
-  margin: 0;
-  font-size: 12px;
+  margin: 0 0 8px;
+  font-size: 11px;
 }
 
 .kv dt {
