@@ -51,6 +51,10 @@ bool g_service_owned = false;
 bool g_revealed = false;
 /** Set by --capture=<file>: write the page to a PNG, then close. */
 std::wstring g_capture_path;
+
+/** Set by --capture-stage=<prepare|preview|device>: click that tab before the capture, so each
+ *  screen can be photographed on its own without a human at the keyboard. */
+std::wstring g_capture_stage;
 constexpr UINT_PTR kCaptureTimer = 1;
 
 std::wstring ExeDirectory() {
@@ -400,8 +404,20 @@ void CreateWebView(const std::wstring &url) {
                                       L"service is still running, or press F5.");
                                 AppendLog(std::string("[navigation] ") + (ok ? "ok" : "failed"));
                                 // Give the first frame time to paint before grabbing it.
-                                if (ok && !g_capture_path.empty())
+                                if (ok && !g_capture_path.empty()) {
+                                  // The tabs are buttons on the page, so switching is a click on
+                                  // them — the same route a user takes, not a special mode the page
+                                  // has to support.
+                                  if (!g_capture_stage.empty() && g_webview) {
+                                    const std::wstring script =
+                                        L"document.querySelector('[data-tab=\"" + g_capture_stage +
+                                        L"\"]')?.click()";
+                                    g_webview->ExecuteScript(script.c_str(), nullptr);
+                                    AppendLog("[capture] stage " +
+                                              std::string(g_capture_stage.begin(), g_capture_stage.end()));
+                                  }
                                   SetTimer(g_window, kCaptureTimer, 2500, nullptr);
+                                }
                                 return S_OK;
                               })
                               .Get(),
@@ -466,7 +482,8 @@ void EnableDpiAwareness() {
 }
 
 /** --url=<address> attaches to an already running service instead of starting one.
- *  --capture=<file> writes the page to a PNG once it has painted, then exits. */
+ *  --capture=<file> writes the page to a PNG once it has painted, then exits.
+ *  --capture-stage=<tab> clicks that tab first, so each screen can be photographed on its own. */
 void ParseCommandLine(std::wstring *url, std::wstring *capture) {
   int count = 0;
   LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -476,6 +493,8 @@ void ParseCommandLine(std::wstring *url, std::wstring *capture) {
       *url = argument.substr(6);
     else if (argument.rfind(L"--capture=", 0) == 0)
       *capture = argument.substr(10);
+    else if (argument.rfind(L"--capture-stage=", 0) == 0)
+      g_capture_stage = argument.substr(16);
   }
   if (arguments) LocalFree(arguments);
 }

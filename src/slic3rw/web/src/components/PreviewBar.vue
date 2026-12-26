@@ -4,8 +4,13 @@
 // See the LICENSE file in src/slic3rw for the full text.
 
 <script setup lang="ts">
-// The bottom strip of the wx Preview tab: the layer slider, the preview options, the legend and the
-// picture the G-code carries.
+// The wx Preview tab's controls: the layer slider, the preview options, the legend and the picture the
+// G-code carries.
+//
+// They live in one component with two shapes. Along the bottom the original stacks them side by side;
+// the Preview tab also offers them as a column down the left of the G-code view, which is the shape
+// that suits a screen where the toolpath is the only thing being looked at (D-027). Same props, same
+// emits, only the direction changes — never a second copy of the legend or the slider.
 //
 // Unlike the first cut of this bar, the legend is now built from the roles the sliced result really
 // contains (toolpath.preview reports them), and clicking an entry hides that role — the same thing
@@ -31,6 +36,8 @@ const props = defineProps<{
   phase: string
   idle: boolean
   gcodePath: string
+  /** Stack the controls down the left of the G-code view instead of along the bottom. */
+  column?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -68,7 +75,7 @@ const dataUri = (thumb: GcodeThumbnail) => `data:${thumb.mime ?? 'image/png'};ba
 </script>
 
 <template>
-  <footer class="previewbar">
+  <footer class="previewbar" :class="{ column }">
     <div class="slider" v-if="kind === 'toolpath' && toolpath">
       <span class="label">{{ t('preview.layers', { current: layerLimit, total: toolpath.layer_count }) }}</span>
       <input
@@ -292,5 +299,47 @@ const dataUri = (thumb: GcodeThumbnail) => `data:${thumb.mime ?? 'image/png'};ba
 .thumb figcaption {
   font-size: 10px;
   color: #8b95a3;
+}
+
+/* The G-code view's left column: the same controls, read top to bottom. */
+.previewbar.column {
+  flex: 0 0 268px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  width: 268px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+  background: #1b1d22;
+  border-top: none;
+  border-right: 1px solid #2c2f36;
+}
+
+.previewbar.column .slider {
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.previewbar.column .chips {
+  flex-wrap: wrap;
+}
+
+.previewbar.column .legend {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  max-width: none;
+}
+
+.previewbar.column .thumb {
+  margin-top: auto;
+}
+
+.previewbar.column .thumb img {
+  width: 100%;
+  height: 132px;
 }
 </style>

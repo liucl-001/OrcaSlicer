@@ -99,12 +99,17 @@ leave the row marked missing. Hiding the gap makes the port look finished while 
 Layout comes from the same sheet: page tabs on top, tool column over the canvas, parameter pages on
 the right, preview slider and legend along the bottom. Do not rearrange it into something tidier.
 
-Since D-026 the tabs are real screens: Prepare and Preview share the left rail (file verbs, machine
-summary, plates), the canvas and the parameter tree, and Preview adds the preview strip under the
-canvas; Device is its own screen with the machine list and the filament slots and nothing else. The
-bottom of the window is a single status line — the log opens over the canvas from it, it is never a
-permanent band. One widget serves both orientations (see `PlateBar`'s `column`); do not copy a
-component to get a second layout.
+Since D-026 and D-027 the tabs are real screens, and there is no standing left rail:
+
+- **Prepare** — canvas with the tool column, the plate strip under the canvas, the parameter tree on
+  the right. The file verbs hide behind `File` in the top bar (`FileMenu.vue`); they are not a column.
+- **Preview** — the G-code view: its own control column on the left (layer slider, modes, legend, the
+  thumbnail the G-code carries), the toolpath on the canvas, no modelling toolbar, no plate strip.
+- **Device** — the machine list and the filament slots and nothing else.
+
+The bottom of the window is a single status line — the log opens over the canvas from it, it is never
+a permanent band. If a set of controls needs a second orientation, give the component a `column`
+property (`PlateBar`, `PreviewBar`) instead of copying it.
 
 ## 7c. Text
 
@@ -253,7 +258,11 @@ Running it:
 & F:\orca-build\src\slic3rw\src\studio\slic3rw_studio.exe                       # starts its own service
 & F:\orca-build\src\slic3rw\src\studio\slic3rw_studio.exe --url=http://127.0.0.1:62821/?token=devtoken
 & F:\orca-build\src\slic3rw\src\studio\slic3rw_studio.exe --capture=F:\orca-build\shot.png   # render, then exit
+& F:\orca-build\src\slic3rw\src\studio\slic3rw_studio.exe --capture=F:\orca-build\dev.png --capture-stage=device
 ```
+
+`--capture-stage=<prepare|preview|device>` clicks that tab on the page before the capture, so each
+screen can be photographed on its own. It clicks the real button — the page gets no capture mode.
 
 `--capture` is how the UI is verified without a person watching: WebView2 paints through the GPU, so
 a desktop screenshot of the window comes out empty. `CapturePreview` (which is what the flag calls)

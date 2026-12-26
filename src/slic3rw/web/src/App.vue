@@ -3,15 +3,19 @@
      You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
      See the LICENSE file in src/slic3rw for the full text. -->
 <script setup lang="ts">
-// The wx main window, page by page: three tabs (Prepare / Preview / Device), and each tab shows only
-// what belongs to it. The layout rules behind this are in docs/decisions.md D-026:
+// The wx main window, page by page: three tabs (Prepare / Preview / Device), and each tab is a screen
+// of its own. The layout rules behind this are in docs/decisions.md D-026 and D-027:
 //
-//   Prepare  left rail (files, machine summary, plates) · canvas with the tool column · parameter panel
-//   Preview  left rail · canvas with the preview strip under it · parameter panel
+//   Prepare  canvas with the tool column and the plate strip under it · parameter panel
+//   Preview  the G-code view: its own control column on the left, the toolpath on the canvas
 //   Device   the machine list and the filament slots, nothing else
 //
-// and the bottom of the window is a single status line, not three stacked bands. The log opens over
-// the canvas from that line when asked; it is not a permanent empty strip.
+// There is no standing left rail any more: the file verbs live behind "File" in the top bar, the
+// plates sit under the canvas they belong to, and the G-code view keeps its slider, legend and
+// thumbnail in a column of its own rather than sharing one with the file verbs.
+//
+// The bottom of the window is a single status line, not three stacked bands. The log opens over the
+// canvas from that line when asked; it is not a permanent empty strip.
 //
 // The path fields stand in for the wx file dialogs: a page cannot open a native file picker for a
 // path on the service's disk, so a path is typed until the service grows a browse endpoint.
@@ -19,8 +23,9 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Notifications from './components/Notifications.vue'
 import ContextMenu from './components/ContextMenu.vue'
 import DevicePage from './components/DevicePage.vue'
-import LeftSidebar from './components/LeftSidebar.vue'
+import FileMenu from './components/FileMenu.vue'
 import ObjectBar from './components/ObjectBar.vue'
+import PlateBar from './components/PlateBar.vue'
 import PreviewBar from './components/PreviewBar.vue'
 import RightPanel from './components/RightPanel.vue'
 import StatusBar from './components/StatusBar.vue'
@@ -49,6 +54,7 @@ const logOpen = ref(false)
 const lastLog = computed(() => wb.log.value[0] ?? null)
 
 const onDevice = computed(() => wb.stage.value === 'device')
+const onPreview = computed(() => wb.stage.value === 'preview')
 
 function setView(name: ViewName) {
   canvas.value?.view(name)
@@ -92,45 +98,23 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       @apply-presets="wb.applyPresets"
       @slice="wb.slice"
       @cancel="wb.cancel"
-    />
+    >
+      <template #menu>
+        <FileMenu :wb="wb" />
+      </template>
+    </TopBar>
 
     <div class="body">
-      <!-- Device is a screen of its own: no rail, no parameter tree, no canvas. -->
+      <!-- Device is a screen of its own: no parameter tree, no canvas. -->
       <DevicePage v-if="onDevice" :wb="wb" />
 
       <template v-else>
-        <LeftSidebar :wb="wb" @device="wb.stage.value = 'device'" />
-
-        <div class="center">
-          <div class="canvas">
-            <Viewport
-              ref="canvas"
-              :bed="wb.bed.value"
-              :meshes="wb.meshes.value"
-              :layers="layersShown"
-              :toolpath="wb.previewKind.value === 'toolpath' ? wb.toolpath.value : null"
-              :toolpath-limit="wb.layerLimit.value"
-              :role-visible="wb.roleVisible.value"
-              :seam="wb.previewKind.value === 'seam' ? wb.seam.value : null"
-              :overhang="wb.previewKind.value === 'overhang' ? wb.overhangFaces.value : null"
-              :supports="wb.previewKind.value === 'supports' ? wb.supports.value : []"
-              :show-travel="wb.showTravel.value"
-              :selected="wb.selected.value"
-              :show-grid="grid"
-              :gizmo="wb.gizmo.value"
-              @select="wb.selectObject"
-              @menu="wb.openMenu"
-              @transform="wb.applyTransform"
-            />
-            <ToolColumn :on-arrange="wb.arrange" :on-add-plate="wb.addPlate" :on-load="wb.loadModel" />
-            <ObjectBar v-if="wb.selected.value !== null" :mode="wb.gizmo.value" @mode="wb.gizmo.value = $event" />
-            <ViewBar :grid="grid" @view="setView" @grid="grid = $event" />
-            <div class="stage-label">{{ t(`app.stage.${wb.stage.value}`) }}</div>
-          </div>
-
-          <!-- The preview strip belongs to the Preview tab; on Prepare there is nothing to preview. -->
+        <div class="center" :class="{ gcode: onPreview }">
+          <!-- The G-code view owns its controls: slider, modes, legend and the embedded thumbnail sit
+               in a column down the left of the toolpath instead of under it (D-027). -->
           <PreviewBar
-            v-if="wb.stage.value === 'preview'"
+            v-if="onPreview"
+            column
             :kind="wb.previewKind.value"
             :preview="wb.preview.value"
             :toolpath="wb.toolpath.value"
@@ -153,6 +137,56 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             @supports="wb.showSupports"
             @toggle-role="wb.toggleRole"
             @off="wb.clearPreview"
+          />
+
+          <div class="canvas">
+            <Viewport
+              ref="canvas"
+              :bed="wb.bed.value"
+              :meshes="wb.meshes.value"
+              :layers="layersShown"
+              :toolpath="wb.previewKind.value === 'toolpath' ? wb.toolpath.value : null"
+              :toolpath-limit="wb.layerLimit.value"
+              :role-visible="wb.roleVisible.value"
+              :seam="wb.previewKind.value === 'seam' ? wb.seam.value : null"
+              :overhang="wb.previewKind.value === 'overhang' ? wb.overhangFaces.value : null"
+              :supports="wb.previewKind.value === 'supports' ? wb.supports.value : []"
+              :show-travel="wb.showTravel.value"
+              :selected="wb.selected.value"
+              :show-grid="grid"
+              :gizmo="wb.gizmo.value"
+              @select="wb.selectObject"
+              @menu="wb.openMenu"
+              @transform="wb.applyTransform"
+            />
+            <!-- The modelling toolbar belongs to Prepare; the G-code view looks at a result. -->
+            <ToolColumn
+              v-if="!onPreview"
+              :on-arrange="wb.arrange"
+              :on-add-plate="wb.addPlate"
+              :on-load="wb.loadModel"
+            />
+            <ObjectBar
+              v-if="!onPreview && wb.selected.value !== null"
+              :mode="wb.gizmo.value"
+              @mode="wb.gizmo.value = $event"
+            />
+            <ViewBar :grid="grid" @view="setView" @grid="grid = $event" />
+            <div class="stage-label">{{ t(`app.stage.${wb.stage.value}`) }}</div>
+          </div>
+
+          <!-- The plates belong to the canvas they hold, so the strip sits under it on Prepare only. -->
+          <PlateBar
+            v-if="!onPreview"
+            :plates="wb.plates.value"
+            :busy="wb.busy.value"
+            :name="wb.plateName.value"
+            @update:name="wb.plateName.value = $event"
+            @add="wb.addPlate"
+            @select="wb.selectPlate"
+            @duplicate="wb.duplicatePlate"
+            @remove="wb.removePlate"
+            @rename="wb.renamePlate"
           />
         </div>
 
@@ -214,6 +248,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   flex: 1;
   min-width: 0;
   min-height: 0;
+}
+
+/* The G-code view is a row: the controls it owns on the left, the toolpath filling the rest. */
+.center.gcode {
+  flex-direction: row;
 }
 
 .canvas {

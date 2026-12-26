@@ -43,6 +43,8 @@ function names(items: PresetItem[] | undefined): PresetItem[] {
 
 <template>
   <header class="topbar">
+    <!-- The File menu sits left of the tabs, where a menu bar would be. -->
+    <slot name="menu" />
     <div class="tabs">
       <button
         v-for="tab in (['prepare', 'preview', 'device'] as Stage[])"

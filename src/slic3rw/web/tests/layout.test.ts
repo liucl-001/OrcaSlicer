@@ -3,17 +3,19 @@
 // You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
 // See the LICENSE file in src/slic3rw for the full text.
 
-// The layout split (D-026): what the left rail shows, what the status line says, and that the Device
-// tab is a screen of its own rather than two pages pushed into the parameter rail.
+// The layout split (D-026, D-027): the file verbs live behind "File" in the top bar, the plates sit
+// under the canvas, the G-code view keeps its own control column, and the Device tab is a screen of
+// its own rather than two pages pushed into the parameter rail.
 import { describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import DevicePage from '../src/components/DevicePage.vue'
-import LeftSidebar from '../src/components/LeftSidebar.vue'
+import FileMenu from '../src/components/FileMenu.vue'
 import PlateBar from '../src/components/PlateBar.vue'
+import PreviewBar from '../src/components/PreviewBar.vue'
 import StatusBar from '../src/components/StatusBar.vue'
 
-/** A workbench stand-in with only the refs the rail and the device page read. */
+/** A workbench stand-in with only the refs the menu, the strips and the device page read. */
 function stub() {
   return {
     busy: ref(false),
@@ -53,10 +55,14 @@ function stub() {
   }
 }
 
-describe('the left rail', () => {
-  it('holds the file verbs the wx File menu had, each on its own path field', async () => {
+describe('the File menu', () => {
+  it('stays closed until asked, so the workbench carries no standing column of path fields', async () => {
     const wb = stub()
-    const wrapper = mount(LeftSidebar, { props: { wb } as never })
+    const wrapper = mount(FileMenu, { props: { wb } as never, attachTo: document.body })
+
+    expect(wrapper.find('[data-field="model-path"]').exists()).toBe(false)
+    await wrapper.find('[data-action="file-menu"]').trigger('click')
+    expect(wrapper.find('[data-field="model-path"]').exists()).toBe(true)
 
     for (const field of ['model-path', 'project-path', 'output-dir']) {
       expect(wrapper.find(`[data-field="${field}"]`).exists()).toBe(true)
@@ -64,48 +70,51 @@ describe('the left rail', () => {
     for (const action of ['import', 'new', 'open', 'save']) {
       expect(wrapper.find(`[data-action="${action}"]`).exists()).toBe(true)
     }
+    wrapper.unmount()
+  })
+
+  it('writes the typed path through the workbench and closes once a verb has run', async () => {
+    const wb = stub()
+    const wrapper = mount(FileMenu, { props: { wb } as never, attachTo: document.body })
+    await wrapper.find('[data-action="file-menu"]').trigger('click')
 
     await wrapper.find('[data-field="model-path"]').setValue('D:/models/cube.stl')
     expect(wb.modelPath.value).toBe('D:/models/cube.stl')
 
     await wrapper.find('[data-action="import"]').trigger('click')
     expect(wb.loadModel).toHaveBeenCalledOnce()
+    expect(wrapper.find('[data-field="model-path"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('disables the verbs while the service is working, so a second press cannot race the first', async () => {
     const wb = stub()
     wb.busy.value = true
-    const wrapper = mount(LeftSidebar, { props: { wb } as never })
+    const wrapper = mount(FileMenu, { props: { wb } as never, attachTo: document.body })
+    await wrapper.find('[data-action="file-menu"]').trigger('click')
 
     for (const action of ['import', 'new', 'open', 'save']) {
       expect(wrapper.find(`[data-action="${action}"]`).attributes('disabled')).toBeDefined()
     }
+    wrapper.unmount()
   })
 
-  it('summarises the machine in use and hands the Device tab to the caller', async () => {
+  it('closes on a click outside, the way a menu does', async () => {
     const wb = stub()
-    const wrapper = mount(LeftSidebar, { props: { wb } as never })
+    const wrapper = mount(FileMenu, { props: { wb } as never, attachTo: document.body })
+    await wrapper.find('[data-action="file-menu"]').trigger('click')
+    expect(wrapper.find('[data-field="model-path"]').exists()).toBe(true)
 
-    expect(wrapper.text()).toContain('Creality Ender-3 V3 SE')
-    expect(wrapper.text()).toContain('0.20mm Standard')
-
-    await wrapper.find('[data-action="device"]').trigger('click')
-    expect(wrapper.emitted('device')).toHaveLength(1)
-  })
-
-  it('carries the plate list, so the three bottom strips are down to one status line', () => {
-    const wb = stub()
-    const wrapper = mount(LeftSidebar, { props: { wb } as never })
-
-    const strip = wrapper.findComponent(PlateBar)
-    expect(strip.exists()).toBe(true)
-    expect(strip.classes()).toContain('column')
-    expect(wrapper.findAll('[data-plate]')).toHaveLength(2)
+    // jsdom has no PointerEvent; the handler only reads `target`, so a bubbling Event is enough.
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-field="model-path"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 })
 
 describe('the plate strip', () => {
-  it('stacks when it is asked for the rail and stays a row otherwise', () => {
+  it('is a row under the canvas and a column in a rail, from one component', () => {
     const wb = stub()
     const row = mount(PlateBar, { props: { plates: wb.plates.value, busy: false, name: '' } })
     expect(row.classes()).not.toContain('column')
@@ -114,6 +123,42 @@ describe('the plate strip', () => {
       props: { plates: wb.plates.value, busy: false, name: '', column: true },
     })
     expect(column.classes()).toContain('column')
+  })
+})
+
+describe('the G-code view column', () => {
+  const props = {
+    kind: 'toolpath' as const,
+    preview: null,
+    toolpath: {
+      layers: [{ z: 0.2, paths: [] }],
+      layer_count: 1,
+      roles: [{ id: 1, name: 'ExternalPerimeter', colour: '#ff0000' }],
+      paths: [],
+    },
+    roleVisible: {},
+    thumbnail: { found: true, width: 300, height: 300, base64: 'AAAA', mime: 'image/png' },
+    layerLimit: 1,
+    currentZ: 0.2,
+    showTravel: false,
+    busy: false,
+    percent: 100,
+    phase: '',
+    idle: true,
+    gcodePath: 'D:/out/cube.gcode',
+  }
+
+  it('stacks the slider, modes, legend and thumbnail down the left of the toolpath', () => {
+    const wrapper = mount(PreviewBar, { props: { ...props, column: true } as never })
+    expect(wrapper.classes()).toContain('column')
+    expect(wrapper.find('[data-control="layer-slider"]').exists()).toBe(true)
+    expect(wrapper.find('[data-control="gcode-thumbnail"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-preview]')).toHaveLength(5)
+  })
+
+  it('still works as the strip along the bottom when it is not asked for a column', () => {
+    const wrapper = mount(PreviewBar, { props: props as never })
+    expect(wrapper.classes()).not.toContain('column')
   })
 })
 
@@ -140,9 +185,9 @@ describe('the status line', () => {
 
   it('repeats the last message and opens the log on request', async () => {
     const wrapper = mount(StatusBar, {
-      props: { ...base, last: { time: '17:54:39', text: '已连接切片服务' }, open: true },
+      props: { ...base, last: { time: '17:54:39', text: 'Connected to the slicing service' }, open: true },
     })
-    expect(wrapper.find('.last').text()).toContain('已连接切片服务')
+    expect(wrapper.find('.last').text()).toContain('Connected to the slicing service')
     expect(wrapper.find('.last').text()).toContain('17:54:39')
     expect(wrapper.find('[data-action="log"]').classes()).toContain('active')
 

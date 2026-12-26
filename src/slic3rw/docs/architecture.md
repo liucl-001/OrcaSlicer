@@ -16,6 +16,7 @@ slic3rw_studio.exe                      the shell: a window and a webview, my li
 ├─ Win32 window + WebView2              one window, one page; no wx, no libslic3r (D-024)
 ├─ service supervisor                   starts slic3rw_slicer, reads its ready line, stops it on close
 └─ --capture=<png>                      headless proof of what the shell renders (D-025)
+   --capture-stage=<tab>                click a page tab first, then capture (D-027)
 
 slic3rw_slicer.exe                      slicing service: AGPL-3.0, this fork's libslic3r
 ├─ GUI init path, main window suppressed
