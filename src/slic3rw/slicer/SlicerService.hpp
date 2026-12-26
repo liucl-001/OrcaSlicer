@@ -55,6 +55,37 @@ public:
     void shutdown();
 
 private:
+    /** Everything the client has asked for that the slicer has not yet been given: which machine,
+     *  which process and which spools are selected, plus the values changed on top of them. The
+     *  bundle is only ever changed by replaying this — every accepted edit lands here first, an
+     *  event tells every client the new revision, and a slice runs from a replayed shadow. That is
+     *  what keeps a page from showing one thing while the slicer uses another.
+     *
+     *  Values are keyed by the **preset they were typed against**, not by kind: a bed size belongs to
+     *  the machine it was measured on, so switching to another machine must not carry it over. An
+     *  overlay for a preset that is not selected simply waits, and comes back with its preset.
+     *  All access happens on the GUI thread (every entry point runs through run_on_main). */
+    struct Shadow
+    {
+        std::string              printer_name;   // empty: keep whichever machine is selected
+        std::string              process_name;   // empty: keep whichever process is selected
+        std::vector<std::string> filament_names; // per slot, 1-based; shorter than the machine: keep the rest
+        std::map<std::string, nlohmann::json> presets; // "<kind>:<preset name>" -> key -> value
+        /* Per-object overrides, keyed by object id. An object's settings belong to the document rather
+         * than to a device preset, but they change the slice just the same, so they go through the same
+         * revision counter and the same announcement: one path for every parameter that can move a
+         * slice result. Cleared whenever the document is replaced, because the ids then mean something
+         * else. */
+        std::map<int, nlohmann::json> objects; // object id -> key -> value
+        uint64_t                 rev{0};
+
+        bool   dirty() const { return !presets.empty() || !objects.empty(); }
+        size_t keys() const;
+        /** Keys of the overlay for one preset, or an empty array when it has none. */
+        nlohmann::json keys_of(const std::string &preset_kind, const std::string &name) const;
+        nlohmann::json describe() const;
+    };
+
     struct Job {
         std::string   id;
         std::string   state{"idle"};   // idle | running | done | failed | cancelled
@@ -62,6 +93,7 @@ private:
         int           percent{-1};
         std::string   output;
         std::string   error;
+        uint64_t      rev{0};          // shadow revision the job sliced with
         nlohmann::json result;
     };
 
@@ -90,6 +122,20 @@ private:
     nlohmann::json config_get(const nlohmann::json &p);
     nlohmann::json config_get_preset(const std::string &kind, int index);
     nlohmann::json config_set(const nlohmann::json &p);
+
+    // The shadow: what the client changed, before anything is written to a preset file.
+    nlohmann::json shadow_state(const nlohmann::json &p);
+    nlohmann::json shadow_commit(const nlohmann::json &p);
+    nlohmann::json shadow_discard(const nlohmann::json &p);
+
+    // Replays the shadow on top of the currently selected presets and pushes the result into the
+    // plater. The one place that owns "the settings the slicer will use", so no caller has to
+    // remember to reload presets twice. Runs on the GUI thread.
+    void apply_shadow();
+
+    // Bumps the revision and tells every client the new shadow. Every mutation calls it, so no path
+    // can change the settings without the panels hearing about it.
+    void shadow_changed();
     nlohmann::json printer_list(const nlohmann::json &p);
     nlohmann::json filament_slots(const nlohmann::json &p);
     nlohmann::json filament_set(const nlohmann::json &p);
@@ -118,11 +164,21 @@ private:
     void run_job(std::string job_id, std::vector<int> plates, std::string dir, std::string name);
 
     void emit(const std::string &event, const nlohmann::json &data);
+    /** Raises a message the shell shows in its notification centre. `key` names one of the shell's own
+     *  strings and `params` fill it, so the message is in the user's language; `message` is the English
+     *  fallback for a client that does not know the key. `dialog` makes it wait for a click instead of
+     *  fading away. A background job reports through here rather than each caller inventing a banner. */
+    void notice(const std::string &level, const std::string &key, const std::string &message,
+                const nlohmann::json &params = nlohmann::json::object(), bool dialog = false);
     void set_progress(const std::string &phase, int percent);
 
     EventEmitter m_emitter;
     mutable std::mutex m_job_mutex;
     Job              m_job;
+    Shadow           m_shadow;
+    // Monotonic edit counter. It survives a commit or discard, which reset the shadow but must not
+    // reuse a revision number: a client holding "rev 12" has to be able to tell that 12 is old.
+    uint64_t         m_rev{0};
     std::atomic<bool> m_cancel{false};
     std::thread       m_worker;
     uint64_t          m_job_seq{0};

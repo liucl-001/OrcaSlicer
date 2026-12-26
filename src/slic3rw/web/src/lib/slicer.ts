@@ -100,7 +100,7 @@ export class SlicerClient {
       onEvent(frame.type, data)
     }
     // The service sends named events; EventSource needs one listener per name.
-    for (const name of ['slice_progress', 'job_done', 'arrange.done', 'object_changed', 'plate_changed', 'log'])
+    for (const name of ['slice_progress', 'job_done', 'arrange.done', 'object_changed', 'plate_changed', 'shadow_changed', 'log'])
       source.addEventListener(name, handler as EventListener)
     return () => source.close()
   }
@@ -209,11 +209,28 @@ export interface JobStatus {
   percent: number
   layer?: number
   error?: string
+  /** Settings revision the job sliced with; compare with `ShadowState.rev` to tell whether the
+   *  G-code in front of the user still matches the panel. */
+  rev?: number
 }
 
 export interface JobResult {
   job: string
+  rev?: number
   result?: { files: { path: string; plate: number; size: number }[] }
+}
+
+/** What the service has accepted but not written to a preset file: which machine, process and spools
+ *  are selected, and the values changed on top of them. `rev` counts accepted changes; it is the
+ *  number every panel and every slice quotes, so two views cannot quietly disagree. */
+export interface ShadowState {
+  rev: number
+  dirty: boolean
+  keys: number
+  printer: string
+  process: string
+  filaments: string[]
+  dirty_slots: { slot: number; keys: number }[]
 }
 
 /** A printer as the plate view needs it: enough to tell two machines apart and to draw their bed. */

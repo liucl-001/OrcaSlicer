@@ -234,6 +234,9 @@ json SlicerService::call(const std::string &method, const json &params)
     if (method == "filament.set")        return filament_set(p);
     if (method == "config.get")          return config_get(p);
     if (method == "config.set")          return config_set(p);
+    if (method == "shadow.state")        return shadow_state(p);
+    if (method == "shadow.commit")       return shadow_commit(p);
+    if (method == "shadow.discard")      return shadow_discard(p);
     if (method == "slice.start")         return slice_start(p);
     if (method == "job.status")          return job_status(p);
     if (method == "job.cancel")          return job_cancel(p);
@@ -252,10 +255,14 @@ json SlicerService::call(const std::string &method, const json &params)
 
 json SlicerService::document_new(const json &)
 {
-    return run_on_main([]() -> json {
+    return run_on_main([this]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
         plater->new_project(true, true);
-        return json{{"plates", plater->get_partplate_list().get_plate_count()}};
+        // A new project brings its own presets; replaying the old shadow onto them would apply one
+        // document's edits to another.
+        m_shadow = Shadow{};
+        shadow_changed();
+        return json{{"plates", plater->get_partplate_list().get_plate_count()}, {"rev", m_shadow.rev}};
     });
 }
 
@@ -269,12 +276,18 @@ json SlicerService::document_open(const json &p)
 
     const bool replace = p.value("replace", true);
 
-    return run_on_main([path, replace]() -> json {
+    return run_on_main([this, path, replace]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
         if (replace)
             plater->new_project(true, true);
         const std::vector<fs::path> files{fs::path(path)};
         const std::vector<size_t>   plates = plater->load_files(files);
+        if (replace) {
+            // A project carries its own printer, process and filament presets: the shadow belongs to
+            // the document that was open before it.
+            m_shadow = Shadow{};
+            shadow_changed();
+        }
 
         json objects = json::array();
         for (const Slic3r::ModelObject *object : plater->model().objects)
@@ -285,6 +298,7 @@ json SlicerService::document_open(const json &p)
             {"plates_loaded", plates.size()},
             {"plates", plater->get_partplate_list().get_plate_count()},
             {"objects", std::move(objects)},
+            {"rev", m_shadow.rev},
         };
     });
 }
@@ -375,14 +389,17 @@ json SlicerService::plate_select(const json &p)
         throw RpcError(-32602, "plate.select needs 'plate' (1-based)");
     const int plate = p.at("plate").get<int>();
 
-    return run_on_main([plate]() -> json {
+    return run_on_main([this, plate]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
         const int            count  = plater->get_partplate_list().get_plate_count();
         if (plate < 1 || plate > count)
             throw RpcError(-32002, "plate " + std::to_string(plate) + " does not exist, the document has " + std::to_string(count));
         if (plater->get_partplate_list().get_curr_plate_index() != plate - 1)
             plater->select_plate(plate - 1);
-        return json{{"plate", plate}};
+        // The current plate is document state every client reads, so a switch is announced like any
+        // other edit: the plate bar of a second window must not keep pointing at the old one.
+        shadow_changed();
+        return json{{"plate", plate}, {"rev", m_shadow.rev}};
     });
 }
 
@@ -398,14 +415,15 @@ json SlicerService::object_add_file(const json &p)
     if (!fs::exists(path))
         throw RpcError(-32602, "no such file: " + path);
 
-    return run_on_main([path]() -> json {
+    return run_on_main([this, path]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
         const std::vector<fs::path> files{fs::path(path)};
         const std::vector<size_t>   plates = plater->load_files(files);
         json ids = json::array();
         for (size_t i = 0; i < plater->model().objects.size(); ++i)
             ids.push_back((int) i);
-        return json{{"plates_loaded", plates.size()}, {"objects", std::move(ids)}};
+        shadow_changed();
+        return json{{"plates_loaded", plates.size()}, {"objects", std::move(ids)}, {"rev", m_shadow.rev}};
     });
 }
 
@@ -415,19 +433,22 @@ json SlicerService::object_remove(const json &p)
         throw RpcError(-32602, "object.remove needs 'id'");
     const int id = p.at("id").get<int>();
 
-    return run_on_main([id]() -> json {
+    return run_on_main([this, id]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
         if (id < 0 || (size_t) id >= plater->model().objects.size())
             throw RpcError(-32002, "object " + std::to_string(id) + " does not exist");
         plater->delete_object_from_model((size_t) id, true);
         plater->update();
-        return json{{"removed", id}, {"objects", (int) plater->model().objects.size()}};
+        // Removing an object renumbers every object after it, so a stale view of the list is worse
+        // than a stale value: the whole document view is announced as changed.
+        shadow_changed();
+        return json{{"removed", id}, {"objects", (int) plater->model().objects.size()}, {"rev", m_shadow.rev}};
     });
 }
 
 json SlicerService::plate_add(const json &p)
 {
-    return run_on_main([p]() -> json {
+    return run_on_main([this, p]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
         if (!plater->can_add_plate())
             throw RpcError(-32004, "cannot add another plate to this document");
@@ -435,8 +456,9 @@ json SlicerService::plate_add(const json &p)
         if (index < 0)
             throw RpcError(-32004, "the plate was not added");
         (void) p; // 'type' and 'profile' are accepted for forward compatibility
+        shadow_changed();
         return json{{"plate", plater->get_partplate_list().get_plate_count()},
-                    {"index", index + 1}};
+                    {"index", index + 1}, {"rev", m_shadow.rev}};
     });
 }
 
@@ -449,7 +471,7 @@ json SlicerService::object_duplicate(const json &p)
     if (count < 1)
         throw RpcError(-32602, "object.duplicate needs a positive 'count'");
 
-    return run_on_main([id, count]() -> json {
+    return run_on_main([this, id, count]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
         Slic3r::Model       &model  = plater->model();
         if (id < 0 || (size_t) id >= model.objects.size())
@@ -471,8 +493,10 @@ json SlicerService::object_duplicate(const json &p)
             ids.push_back((int) (model.objects.size() - 1));
         }
         plater->update();
+        shadow_changed();
         return json{{"ids", std::move(ids)},
-                    {"objects", (int) model.objects.size()}};
+                    {"objects", (int) model.objects.size()},
+                    {"rev", m_shadow.rev}};
     });
 }
 
@@ -482,7 +506,7 @@ json SlicerService::object_transform(const json &p)
         throw RpcError(-32602, "object.transform needs 'id'");
     const int id = p.at("id").get<int>();
 
-    return run_on_main([id, p]() -> json {
+    return run_on_main([this, id, p]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
         if (id < 0 || (size_t) id >= plater->model().objects.size())
             throw RpcError(-32002, "object " + std::to_string(id) + " does not exist");
@@ -500,7 +524,8 @@ json SlicerService::object_transform(const json &p)
             object->rotate(p.at("rotate").get<double>() * M_PI / 180.0, Slic3r::Z);
 
         plater->update();
-        return json{{"id", id}, {"bbox", bbox_to_json(object->bounding_box_exact())}};
+        shadow_changed();
+        return json{{"id", id}, {"bbox", bbox_to_json(object->bounding_box_exact())}, {"rev", m_shadow.rev}};
     });
 }
 
@@ -531,6 +556,10 @@ json SlicerService::object_arrange(const json &p)
                 return;
             run_on_main([]() { require_plater()->update(); });
             this->emit("arrange.done", json{{"ok", true}});
+            // Arranging finishes on its own schedule, possibly after the page that asked has moved
+            // on. It reports through the notification centre so the message appears wherever the
+            // user happens to be looking, in their own language.
+            this->notice("success", "notice.arranged", "Arrangement finished");
         }).detach();
 
         return json{{"started", true}};
@@ -679,6 +708,7 @@ json SlicerService::preset_list(const json &p)
                     continue;
                 items.push_back(json{{"name", preset.name},
                                      {"source", preset.is_system ? "system" : "user"},
+                                     {"visible", preset.is_visible},
                                      {"selected", preset.name == collection.get_selected_preset_name()}});
             }
             return items;
@@ -696,7 +726,7 @@ json SlicerService::preset_list(const json &p)
 
 json SlicerService::preset_set(const json &p)
 {
-    return run_on_main([p]() -> json {
+    return run_on_main([this, p]() -> json {
         Slic3r::PresetBundle *bundle = require_presets();
 
         auto require = [](Slic3r::PresetCollection &collection, const std::string &name, const char *kind) {
@@ -727,27 +757,25 @@ json SlicerService::preset_set(const json &p)
                 require(bundle->filaments, name, "filament");
         }
 
+        // Switching the machine, the process or a spool is a shadow edit like any other. Writing it
+        // into the bundle here would lose it on the next reload, and a page that kept showing the old
+        // selection would then disagree with what the slicer uses — the exact drift this prevents.
         if (!printer.empty())
-            bundle->printers.select_preset_by_name(printer, true);
+            m_shadow.printer_name = printer;
         if (!process.empty())
-            bundle->prints.select_preset_by_name(process, true);
+            m_shadow.process_name = process;
         if (!filaments.empty()) {
             if (filaments.size() == 1) {
-                if (bundle->filament_presets.empty())
-                    bundle->filament_presets.emplace_back();
-                for (std::string &slot : bundle->filament_presets)
-                    slot = filaments.front();
+                m_shadow.filament_names.assign(std::max<size_t>(1, bundle->filament_presets.size()), filaments.front());
             } else {
-                for (size_t i = 0; i < filaments.size(); ++i) {
-                    if (i < bundle->filament_presets.size())
-                        bundle->filament_presets[i] = filaments[i];
-                    else
-                        bundle->filament_presets.push_back(filaments[i]);
-                }
+                m_shadow.filament_names = filaments;
             }
         }
+        shadow_changed();
 
-        Slic3r::GUI::wxGetApp().load_current_presets();
+        // Replaying reloads the presets and applies the shadow, so the settings the pages are showing
+        // survive the switch.
+        apply_shadow();
 
         json actual_filaments = json::array();
         for (const std::string &name : bundle->filament_presets)
@@ -755,12 +783,22 @@ json SlicerService::preset_set(const json &p)
 
         const std::string actual_printer = bundle->printers.get_selected_preset_name();
         const std::string actual_process = bundle->prints.get_selected_preset_name();
+
+        // The shadow now says what is really selected, not what was asked for: after a machine switch
+        // the process and the spools may have been replaced by compatible ones, and a shadow that kept
+        // the request would fight the bundle on every replay.
+        m_shadow.printer_name = actual_printer;
+        m_shadow.process_name = actual_process;
+        m_shadow.filament_names.clear();
+        for (const json &name : actual_filaments)
+            m_shadow.filament_names.push_back(name.get<std::string>());
+
         bool applied = printer.empty() || actual_printer == printer;
         applied      = applied && (process.empty() || actual_process == process);
         applied      = applied && (filaments.empty() || (!actual_filaments.empty() && actual_filaments[0] == filaments.front()));
 
         json out{{"printer", actual_printer}, {"process", actual_process},
-                 {"filaments", std::move(actual_filaments)}, {"applied", applied}};
+                 {"filaments", std::move(actual_filaments)}, {"applied", applied}, {"rev", m_shadow.rev}};
         if (!applied)
             out["requested"] = json{{"printer", printer}, {"process", process}, {"filaments", filaments}};
         return out;
@@ -768,6 +806,222 @@ json SlicerService::preset_set(const json &p)
 }
 
 // ------------------------------------------------------------------ config
+
+namespace {
+/** Writes one patch into a config. The same substitution policy the GUI uses when the user edits a
+ *  value: a stale enum name is replaced instead of throwing. */
+void apply_patch(Slic3r::DynamicPrintConfig &config, const nlohmann::json &patch)
+{
+    Slic3r::ConfigSubstitutionContext ctxt{Slic3r::ForwardCompatibilitySubstitutionRule::Enable};
+    for (auto it = patch.begin(); it != patch.end(); ++it)
+        config.set_deserialize(it.key(), it.value().is_string() ? it.value().get<std::string>() : it.value().dump(), ctxt);
+}
+
+/** Merges a patch into a shadow branch. A later edit of the same key wins, which is what a client
+ *  that types twice expects, and keys other clients set in between are kept. */
+void merge_patch(nlohmann::json &branch, const nlohmann::json &patch)
+{
+    if (!branch.is_object())
+        branch = nlohmann::json::object();
+    for (auto it = patch.begin(); it != patch.end(); ++it)
+        branch[it.key()] = it.value();
+}
+} // namespace
+
+size_t SlicerService::Shadow::keys() const
+{
+    size_t n = 0;
+    for (const auto &[target, patch] : presets)
+        n += patch.size();
+    for (const auto &[id, patch] : objects)
+        n += patch.size();
+    return n;
+}
+
+json SlicerService::Shadow::keys_of(const std::string &preset_kind, const std::string &name) const
+{
+    json keys = json::array();
+    auto it = presets.find(preset_kind + ":" + name);
+    if (it == presets.end())
+        return keys;
+    for (auto key = it->second.begin(); key != it->second.end(); ++key)
+        keys.push_back(key.key());
+    return keys;
+}
+
+json SlicerService::Shadow::describe() const
+{
+    json overlays = json::array();
+    for (const auto &[target, patch] : presets)
+        overlays.push_back(json{{"preset", target}, {"keys", patch.size()}});
+    json object_overlays = json::array();
+    for (const auto &[id, patch] : objects)
+        object_overlays.push_back(json{{"object", id}, {"keys", patch.size()}});
+    return json{{"rev", rev}, {"dirty", dirty()}, {"keys", keys()},
+                {"printer", printer_name}, {"process", process_name},
+                {"filaments", filament_names}, {"overlays", overlays},
+                {"objects", object_overlays}};
+}
+
+void SlicerService::apply_shadow()
+{
+    Slic3r::PresetBundle *bundle = require_presets();
+
+    // 1. Which presets are selected. A switch is a shadow edit like any other, so it is replayed here
+    //    rather than being written straight into the bundle by the caller: whoever reads the bundle
+    //    afterwards sees the selection the pages are showing.
+    // A machine that was never installed from the configuration wizard is in the bundle but invisible.
+    // The GUI can only offer visible presets, yet it un-hides the one it is asked to select; do the
+    // same, otherwise `select_preset_by_name` quietly falls back to the first visible preset and the
+    // switch reports success while nothing moved.
+    auto unhide = [](Slic3r::PresetCollection &collection, const std::string &name) {
+        if (Slic3r::Preset *preset = collection.find_preset(name, false, true))
+            preset->is_visible = true;
+    };
+    if (!m_shadow.printer_name.empty())
+        unhide(bundle->printers, m_shadow.printer_name);
+    if (!m_shadow.process_name.empty())
+        unhide(bundle->prints, m_shadow.process_name);
+    for (const std::string &name : m_shadow.filament_names)
+        unhide(bundle->filaments, name);
+
+    bool machine_switched = false;
+    if (!m_shadow.printer_name.empty() && bundle->printers.get_selected_preset_name() != m_shadow.printer_name &&
+        bundle->printers.select_preset_by_name(m_shadow.printer_name, true))
+        machine_switched = true;
+    if (machine_switched) {
+        // A process preset is written for one machine. Selecting a new printer without this leaves the
+        // old machine's process selected, and the next reload throws the switch away — the GUI does the
+        // same call for the same reason.
+        bundle->update_compatible(Slic3r::PresetSelectCompatibleType::Always);
+        // update_compatible() recomputes which process/filament presets are offered for the new
+        // machine, so re-assert the ones the shadow asked for before those selections are replayed.
+        if (!m_shadow.process_name.empty())
+            unhide(bundle->prints, m_shadow.process_name);
+        for (const std::string &name : m_shadow.filament_names)
+            unhide(bundle->filaments, name);
+    }
+    if (!m_shadow.process_name.empty() && bundle->prints.get_selected_preset_name() != m_shadow.process_name &&
+        bundle->prints.find_preset(m_shadow.process_name) != nullptr)
+        bundle->prints.select_preset_by_name(m_shadow.process_name, true);
+    const size_t slots = std::min(m_shadow.filament_names.size(), bundle->filament_presets.size());
+    for (size_t i = 0; i < slots; ++i)
+        if (bundle->filament_presets[i] != m_shadow.filament_names[i] &&
+            bundle->filaments.find_preset(m_shadow.filament_names[i]) != nullptr)
+            bundle->filament_presets[i] = m_shadow.filament_names[i];
+
+    // 2. The values typed on top of the selection, but only for the presets that are selected now: an
+    //    overlay belongs to one preset, so another machine's bed size never lands on this one.
+    auto apply_named = [this](Slic3r::Preset &preset, const char *kind) {
+        auto it = m_shadow.presets.find(std::string(kind) + ":" + preset.name);
+        if (it != m_shadow.presets.end())
+            apply_patch(preset.config, it->second);
+    };
+    apply_named(bundle->prints.get_edited_preset(), "process");
+    apply_named(bundle->printers.get_edited_preset(), "printer");
+    for (const std::string &name : bundle->filament_presets) {
+        Slic3r::Preset *preset = bundle->filaments.find_preset(name);
+        if (preset != nullptr)
+            apply_named(*preset, "filament");
+    }
+
+    Slic3r::GUI::wxGetApp().load_current_presets();
+    // 3. The per-object settings. They live on the model object, not on a preset, but they move the
+    //    slice just as much, so they are replayed from the same shadow and survive a preset switch.
+    Slic3r::GUI::Plater *plater = require_plater();
+    for (const auto &[id, patch] : m_shadow.objects)
+        if (id >= 0 && (size_t) id < plater->model().objects.size()) {
+            // ModelConfigObject is the object-level subset of the print config; set_deserialize is the
+            // same call the GUI makes when a value is typed on an object row.
+            Slic3r::ConfigSubstitutionContext ctxt{Slic3r::ForwardCompatibilitySubstitutionRule::Enable};
+            Slic3r::ModelConfigObject &config = plater->model().objects[(size_t) id]->config;
+            for (auto it = patch.begin(); it != patch.end(); ++it)
+                config.set_deserialize(it.key(), it.value().is_string() ? it.value().get<std::string>()
+                                                                       : it.value().dump(), ctxt);
+        }
+    plater->update();
+}
+
+void SlicerService::notice(const std::string &level, const std::string &key, const std::string &message,
+                           const json &params, bool dialog)
+{
+    emit("notice", json{{"level", level}, {"key", key}, {"message", message},
+                        {"params", params}, {"dialog", dialog}});
+}
+
+void SlicerService::shadow_changed()
+{
+    // One place bumps the revision, so no mutation path can forget to announce itself: every client
+    // holding an older rev learns that its panel is stale, and the one that made the change learns
+    // the rev it should now quote.
+    m_shadow.rev = ++m_rev;
+    emit("shadow_changed", m_shadow.describe());
+}
+
+json SlicerService::shadow_state(const json &)
+{
+    return run_on_main([this]() { return m_shadow.describe(); });
+}
+
+json SlicerService::shadow_commit(const json &)
+{
+    return run_on_main([this]() -> json {
+        Slic3r::PresetBundle *bundle = require_presets();
+        json saved = json::array();
+        // Only presets that actually carry an overlay are written: saving an untouched preset would
+        // rewrite the file with a fresh timestamp for nothing.
+        auto commit = [&saved](Slic3r::PresetCollection &collection, const char *kind, const std::string &name) {
+            if (name.empty() || collection.find_preset(name) == nullptr)
+                return;
+            collection.select_preset_by_name(name, true);
+            collection.save_current_preset(name);
+            saved.push_back(json{{"kind", kind}, {"name", name}});
+        };
+        for (const auto &[target, patch] : m_shadow.presets) {
+            const size_t colon = target.find(':');
+            if (colon == std::string::npos)
+                continue;
+            const std::string kind = target.substr(0, colon);
+            const std::string name = target.substr(colon + 1);
+            if (kind == "process")
+                commit(bundle->prints, "process", name);
+            else if (kind == "printer")
+                commit(bundle->printers, "printer", name);
+            else if (kind == "filament")
+                commit(bundle->filaments, "filament", name);
+            else
+                continue;
+        }
+
+        m_shadow = Shadow{};
+        shadow_changed();
+        Slic3r::GUI::wxGetApp().load_current_presets();
+        require_plater()->update();
+        return json{{"saved", std::move(saved)}, {"rev", m_shadow.rev}};
+    });
+}
+
+json SlicerService::shadow_discard(const json &)
+{
+    return run_on_main([this]() -> json {
+        Slic3r::PresetBundle *bundle = require_presets();
+        const json dropped = m_shadow.describe();
+        m_shadow = Shadow{};
+        // Re-selecting a preset throws away the edits that were applied to its working copy, so the
+        // discard really drops them instead of just forgetting that they were made.
+        if (auto name = bundle->prints.get_selected_preset_name(); !name.empty())
+            bundle->prints.select_preset_by_name(name, true);
+        if (auto name = bundle->printers.get_selected_preset_name(); !name.empty())
+            bundle->printers.select_preset_by_name(name, true);
+        for (const std::string &name : bundle->filament_presets)
+            if (!name.empty() && bundle->filaments.find_preset(name) != nullptr)
+                bundle->filaments.select_preset_by_name(name, true);
+        shadow_changed();
+        Slic3r::GUI::wxGetApp().load_current_presets();
+        require_plater()->update();
+        return json{{"dropped", dropped}, {"rev", m_shadow.rev}};
+    });
+}
 
 json SlicerService::config_get(const json &p)
 {
@@ -781,18 +1035,18 @@ json SlicerService::config_get(const json &p)
         return run_on_main([this, kind, id]() { return this->config_get_preset(kind, id); });
     }
 
-    return run_on_main([scope, id]() -> json {
+    return run_on_main([this, scope, id]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
         if (scope == "plate") {
             const Slic3r::DynamicPrintConfig *config = plater->config();
             if (config == nullptr)
                 throw RpcError(-32003, "the plate has no configuration yet");
-            return json{{"scope", "plate"}, {"config", config_to_json(*config)}};
+            return json{{"scope", "plate"}, {"rev", m_shadow.rev}, {"config", config_to_json(*config)}};
         }
         if (scope == "object") {
             if (id < 0 || (size_t) id >= plater->model().objects.size())
                 throw RpcError(-32002, "object " + std::to_string(id) + " does not exist");
-            return json{{"scope", "object"}, {"id", id},
+            return json{{"scope", "object"}, {"id", id}, {"rev", m_shadow.rev},
                         {"config", config_to_json(plater->model().objects[(size_t) id]->config)}};
         }
         throw RpcError(-32602, "unknown scope: " + scope);
@@ -812,57 +1066,66 @@ json SlicerService::config_set(const json &p)
     return run_on_main([this, scope, id, patch, preset_kind, preset_slot]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
 
-        auto apply = [&patch](auto &config) {
-            // Same substitution policy the GUI uses when the user edits a value:
-            // a stale enum name is replaced instead of throwing.
-            Slic3r::ConfigSubstitutionContext ctxt{Slic3r::ForwardCompatibilitySubstitutionRule::Enable};
-            for (auto it = patch.begin(); it != patch.end(); ++it)
-                config.set_deserialize(it.key(), it.value().is_string() ? it.value().get<std::string>()
-                                                                       : it.value().dump(), ctxt);
-        };
-
         if (scope == "object") {
+            // An object's own settings are part of the slice just like a device setting, so they take
+            // the same route: into the shadow, announced, then replayed onto the model. Writing them
+            // straight onto the object would leave every other page showing the old value until it
+            // happened to reload.
             if (id < 0 || (size_t) id >= plater->model().objects.size())
                 throw RpcError(-32002, "object " + std::to_string(id) + " does not exist");
             Slic3r::ModelObject *object = plater->model().objects[(size_t) id];
-            apply(object->config);
-            plater->update();
-            return json{{"scope", "object"}, {"id", id}, {"config", config_to_json(object->config)}};
+            for (auto it = patch.begin(); it != patch.end(); ++it)
+                // An object carries only the options that were overridden on it, so "does this object
+                // have the key" is not the question — "is this a real slice setting" is.
+                if (!Slic3r::print_config_def.has(it.key()))
+                    throw RpcError(-32602, "unknown object setting: " + it.key());
+            merge_patch(m_shadow.objects[id], patch);
+            shadow_changed();
+            apply_shadow();
+            return json{{"scope", "object"}, {"id", id}, {"rev", m_shadow.rev},
+                        {"config", config_to_json(object->config)}};
         }
-        if (scope == "plate") {
-            // Plate-wide overrides live in the edited process preset, exactly
-            // like a change made in the settings panel.
+        if (scope == "plate" || scope == "preset") {
+            // A device setting edit goes into the shadow first, never straight into the preset file.
+            // The page therefore keeps what it shows across a preset switch or a reload, and the
+            // slice that follows uses exactly what the page shows — the two cannot drift apart.
+            // Printer options (bed size, thumbnails, machine limits) live in the printer preset, which
+            // is why a plate-scope edit could not turn thumbnails on.
+            const std::string kind = scope == "plate" ? std::string("process") : preset_kind;
             Slic3r::PresetBundle *bundle = require_presets();
-            apply(bundle->prints.get_edited_preset().config);
-            Slic3r::GUI::wxGetApp().load_current_presets();
-            plater->update();
-            return json{{"scope", "plate"}, {"applied", patch.size()}};
-        }
-        if (scope == "preset") {
-            // A settings page is a preset editor: the change belongs to the preset being
-            // edited, not to the plate. Printer options (bed, thumbnails, machine limits)
-            // only take effect when written to the printer preset, which is why the plate
-            // scope alone could not turn thumbnails on.
-            const std::string kind = preset_kind;
-            Slic3r::PresetBundle *bundle = require_presets();
-            if (kind == "process")
-                apply(bundle->prints.get_edited_preset().config);
-            else if (kind == "printer")
-                apply(bundle->printers.get_edited_preset().config);
-            else if (kind == "filament") {
+            // The overlay is keyed by the preset being edited, so the value stays with the machine or
+            // the spool it belongs to and cannot leak onto whichever one is selected next.
+            std::string target;
+            const Slic3r::DynamicPrintConfig *schema = nullptr;
+            if (kind == "process") {
+                target = "process:" + bundle->prints.get_selected_preset_name();
+                schema = &bundle->prints.get_edited_preset().config;
+            } else if (kind == "printer") {
+                target = "printer:" + bundle->printers.get_selected_preset_name();
+                schema = &bundle->printers.get_edited_preset().config;
+            } else if (kind == "filament") {
                 const int slot = preset_slot;
-                if ((size_t) slot > bundle->filament_presets.size())
+                if (slot < 1 || (size_t) slot > bundle->filament_presets.size())
                     throw RpcError(-32002, "slot " + std::to_string(slot) + " does not exist");
-                const std::string    &name   = bundle->filament_presets[(size_t) slot - 1];
-                Slic3r::Preset        *preset = bundle->filaments.find_preset(name);
+                const std::string &name = bundle->filament_presets[(size_t) slot - 1];
+                Slic3r::Preset *preset = bundle->filaments.find_preset(name);
                 if (preset == nullptr)
                     throw RpcError(-32002, "unknown filament preset: " + name);
-                apply(preset->config);
+                target = "filament:" + name;
+                schema = &preset->config;
             } else
                 throw RpcError(-32602, "config.set kind must be process, printer or filament");
-            Slic3r::GUI::wxGetApp().load_current_presets();
-            plater->update();
-            return json{{"scope", "preset"}, {"kind", kind}, {"applied", patch.size()}};
+            // An unknown key would sit in the shadow for ever: nothing displays it, nothing applies it,
+            // and the page that sent it believes the value took. Refuse it here, where the sender can
+            // still see which key was wrong.
+            if (schema != nullptr)
+                for (auto it = patch.begin(); it != patch.end(); ++it)
+                    if (!schema->has(it.key()))
+                        throw RpcError(-32602, "unknown " + kind + " setting: " + it.key());
+            merge_patch(m_shadow.presets[target], patch);
+            shadow_changed();
+            apply_shadow();
+            return json{{"scope", scope}, {"kind", kind}, {"applied", patch.size()}, {"rev", m_shadow.rev}};
         }
         throw RpcError(-32602, "unknown scope: " + scope);
     });
@@ -900,6 +1163,18 @@ json SlicerService::slice_start(const json &p)
         if (plate < 1 || plate > count)
             throw RpcError(-32002, "plate " + std::to_string(plate) + " does not exist, the document has " + std::to_string(count));
 
+    // The slice runs with the shadow replayed on top of the presets, so it uses the settings the page
+    // shows. A client that knows which revision it was showing can prove that: if the service has
+    // accepted edits since, the slice would not match its panel, and it is told to reload instead of
+    // getting G-code that quietly disagrees with the screen.
+    const uint64_t rev = run_on_main([this]() -> uint64_t {
+        apply_shadow();
+        return m_shadow.rev;
+    });
+    if (p.contains("rev") && p.at("rev").is_number_unsigned() && p.at("rev").get<uint64_t>() != rev)
+        throw RpcError(-32009, "settings changed since rev " + std::to_string(p.at("rev").get<uint64_t>()) +
+                                   ", the service is at rev " + std::to_string(rev) + "; reload the page's settings");
+
     std::string job_id;
     {
         std::lock_guard<std::mutex> lock(m_job_mutex);
@@ -907,6 +1182,7 @@ json SlicerService::slice_start(const json &p)
         m_job  = Job{};
         m_job.id    = job_id;
         m_job.state = "running";
+        m_job.rev   = rev;
     }
     m_cancel = false;
 
@@ -1018,7 +1294,8 @@ json SlicerService::job_status(const json &p)
         return json{{"job", ""}, {"state", "idle"}, {"percent", -1}};
     if (!job.empty() && job != m_job.id)
         throw RpcError(-32002, "unknown job: " + job);
-    json out{{"job", m_job.id}, {"state", m_job.state}, {"phase", m_job.phase}, {"percent", m_job.percent}};
+    json out{{"job", m_job.id}, {"state", m_job.state}, {"phase", m_job.phase}, {"percent", m_job.percent},
+             {"rev", m_job.rev}};
     if (!m_job.error.empty())
         out["error"] = m_job.error;
     return out;
@@ -1041,7 +1318,7 @@ json SlicerService::job_result(const json &p)
         throw RpcError(-32006, m_job.error);
     if (m_job.state != "done")
         throw RpcError(-32004, "the job is still " + m_job.state);
-    return json{{"job", m_job.id}, {"result", m_job.result}};
+    return json{{"job", m_job.id}, {"rev", m_job.rev}, {"result", m_job.result}};
 }
 
 // ---------------------------------------------------------------- previews
@@ -1342,7 +1619,7 @@ json SlicerService::plate_remove(const json &p)
         throw RpcError(-32602, "plate.remove needs 'plate' (1-based)");
     const int plate = p.at("plate").get<int>();
 
-    return run_on_main([plate]() -> json {
+    return run_on_main([this, plate]() -> json {
         Slic3r::GUI::Plater      *plater = require_plater();
         Slic3r::GUI::PartPlateList &plates = plater->get_partplate_list();
         if (plate < 1 || plate > plates.get_plate_count())
@@ -1352,8 +1629,10 @@ json SlicerService::plate_remove(const json &p)
         if (!plater->can_delete_plate())
             throw RpcError(-32004, "the last plate of a document cannot be removed");
         plater->delete_plate(plate - 1);
+        shadow_changed();
         return json{{"plates", plates.get_plate_count()},
-                    {"current_plate", plates.get_curr_plate_index() + 1}};
+                    {"current_plate", plates.get_curr_plate_index() + 1},
+                    {"rev", m_shadow.rev}};
     });
 }
 
@@ -1363,7 +1642,7 @@ json SlicerService::plate_duplicate(const json &p)
         throw RpcError(-32602, "plate.duplicate needs 'plate' (1-based)");
     const int plate = p.at("plate").get<int>();
 
-    return run_on_main([plate]() -> json {
+    return run_on_main([this, plate]() -> json {
         Slic3r::GUI::Plater      *plater = require_plater();
         Slic3r::GUI::PartPlateList &plates = plater->get_partplate_list();
         if (plate < 1 || plate > plates.get_plate_count())
@@ -1373,9 +1652,11 @@ json SlicerService::plate_duplicate(const json &p)
         const int created = plater->duplicate_plate(plate - 1);
         if (created < 0)
             throw RpcError(-32004, "the plate was not duplicated");
+        shadow_changed();
         return json{{"plate", created + 1},
                     {"plates", plates.get_plate_count()},
-                    {"objects", (int) plater->model().objects.size()}};
+                    {"objects", (int) plater->model().objects.size()},
+                    {"rev", m_shadow.rev}};
     });
 }
 
@@ -1388,7 +1669,7 @@ json SlicerService::plate_rename(const json &p)
     const int         plate = p.at("plate").get<int>();
     const std::string name  = p.at("name").get<std::string>();
 
-    return run_on_main([plate, name]() -> json {
+    return run_on_main([this, plate, name]() -> json {
         Slic3r::GUI::Plater      *plater = require_plater();
         Slic3r::GUI::PartPlateList &plates = plater->get_partplate_list();
         if (plate < 1 || plate > plates.get_plate_count())
@@ -1396,7 +1677,8 @@ json SlicerService::plate_rename(const json &p)
         // rename_plate is the undoable path the GUI's own plate menu uses; setting
         // the name straight on the PartPlate would skip the undo record.
         plater->rename_plate(plate - 1, name);
-        return json{{"plate", plate}, {"name", name}};
+        shadow_changed();
+        return json{{"plate", plate}, {"name", name}, {"rev", m_shadow.rev}};
     });
 }
 
@@ -1450,6 +1732,7 @@ json SlicerService::printer_list(const json &)
                 {"name", preset.name},
                 {"model", model},
                 {"source", preset.is_system ? "system" : "user"},
+                {"visible", preset.is_visible},
                 {"selected", preset.name == selected},
                 {"bed", json{size.first, size.second}},
                 {"printable_height", height},
@@ -1551,16 +1834,22 @@ json SlicerService::filament_set(const json &p)
     const int         slot = p.at("slot").get<int>();
     const std::string name = p.at("name").get<std::string>();
 
-    return run_on_main([slot, name]() -> json {
+    return run_on_main([this, slot, name]() -> json {
         Slic3r::PresetBundle *bundle = require_presets();
         if (bundle->filaments.find_preset(name) == nullptr)
             throw RpcError(-32002, "unknown filament preset: " + name);
         if (slot < 1 || (size_t) slot > bundle->filament_presets.size())
             throw RpcError(-32002, "slot " + std::to_string(slot) + " does not exist, the machine has " +
                                        std::to_string(bundle->filament_presets.size()));
-        bundle->filament_presets[(size_t) slot - 1] = name;
-        Slic3r::GUI::wxGetApp().load_current_presets();
-        return json{{"slots", slots_of(*bundle)}, {"extruders", (int) bundle->filament_presets.size()}};
+        // Same rule as preset.set: the spool goes into the shadow, and replaying it loads the preset
+        // and puts back the values typed into that slot, so swapping a spool cannot silently undo them.
+        if (m_shadow.filament_names.size() < (size_t) slot)
+            m_shadow.filament_names.resize((size_t) slot);
+        m_shadow.filament_names[(size_t) slot - 1] = name;
+        shadow_changed();
+        apply_shadow();
+        return json{{"slots", slots_of(*bundle)}, {"extruders", (int) bundle->filament_presets.size()},
+                    {"rev", m_shadow.rev}};
     });
 }
 
@@ -1575,7 +1864,7 @@ json SlicerService::object_set_filament(const json &p)
     if (filament < 1)
         throw RpcError(-32602, "object.set_filament needs a 1-based 'filament'");
 
-    return run_on_main([id, filament]() -> json {
+    return run_on_main([this, id, filament]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
         if (id < 0 || (size_t) id >= plater->model().objects.size())
             throw RpcError(-32002, "object " + std::to_string(id) + " does not exist");
@@ -1592,7 +1881,9 @@ json SlicerService::object_set_filament(const json &p)
         std::string stored;
         if (const Slic3r::ConfigOption *option = object->config.option("extruder"))
             stored = option->serialize();
-        return json{{"id", id}, {"filament", stored.empty() ? std::to_string(filament) : stored}};
+        shadow_changed();
+        return json{{"id", id}, {"filament", stored.empty() ? std::to_string(filament) : stored},
+                    {"rev", m_shadow.rev}};
     });
 }
 
@@ -1681,13 +1972,17 @@ json SlicerService::config_get_preset(const std::string &kind, int index)
 {
     Slic3r::PresetBundle *bundle = require_presets();
 
+    // `dirty` lists the keys this preset has changed and has not saved yet: what is showing is the
+    // shadow, and the client can mark the rows without diffing 400 options itself.
     if (kind == "process") {
         const Slic3r::Preset &preset = bundle->prints.get_edited_preset();
-        return json{{"kind", kind}, {"name", preset.name}, {"config", config_to_json(preset.config)}};
+        return json{{"kind", kind}, {"name", preset.name}, {"rev", m_shadow.rev},
+                    {"dirty", m_shadow.keys_of("process", preset.name)}, {"config", config_to_json(preset.config)}};
     }
     if (kind == "printer") {
         const Slic3r::Preset &preset = bundle->printers.get_edited_preset();
-        return json{{"kind", kind}, {"name", preset.name}, {"config", config_to_json(preset.config)}};
+        return json{{"kind", kind}, {"name", preset.name}, {"rev", m_shadow.rev},
+                    {"dirty", m_shadow.keys_of("printer", preset.name)}, {"config", config_to_json(preset.config)}};
     }
     if (kind == "filament") {
         // Filament settings are per slot: slot N is the preset the Nth extruder loads.
@@ -1698,7 +1993,8 @@ json SlicerService::config_get_preset(const std::string &kind, int index)
         const Slic3r::Preset *preset = bundle->filaments.find_preset(name);
         if (preset == nullptr)
             throw RpcError(-32002, "unknown filament preset: " + name);
-        return json{{"kind", kind}, {"name", name}, {"slot", slot}, {"config", config_to_json(preset->config)}};
+        return json{{"kind", kind}, {"name", name}, {"slot", slot}, {"rev", m_shadow.rev},
+                    {"dirty", m_shadow.keys_of("filament", name)}, {"config", config_to_json(preset->config)}};
     }
     throw RpcError(-32602, "config.get kind must be process, filament or printer");
 }

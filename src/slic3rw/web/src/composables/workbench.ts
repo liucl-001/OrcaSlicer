@@ -23,10 +23,12 @@ import {
   type PrinterInfo,
   type SeamPreview,
   type SettingsKind,
+  type ShadowState,
   type SupportVolume,
   type SupportsPreview,
   type ToolpathPreview,
 } from '../lib/slicer'
+import { error as noticeError, info as noticeInfo, openDialog, success as noticeSuccess, toast, warning as noticeWarning } from '../lib/notifications'
 import { t } from './i18n'
 
 /** The three tabs of the wx app that have nothing to do with slicing (Device, Calibration) are not
@@ -97,6 +99,8 @@ export function useWorkbench() {
   const schemaKind = ref<SettingsKind>('process')
   const schemaQuery = ref('')
   const configValues = ref<Record<string, unknown>>({})
+  /** Keys this page changed and did not save yet — the service reports them, the page marks them. */
+  const dirtyKeys = ref<Set<string>>(new Set())
 
   const plateName = ref('')
 
@@ -121,10 +125,88 @@ export function useWorkbench() {
     log.value = [{ time, text }, ...log.value].slice(0, 200)
   }
 
+  /** A request the page can already tell is wrong (no path typed). It is news, not a failure of the
+   *  service, but it reaches the user the same way so there is one voice for "this cannot happen". */
+  function complain(message: string) {
+    error.value = message
+    noticeWarning(message)
+  }
+
   function fail(e: unknown) {
     const message = e instanceof Error ? e.message : String(e)
     error.value = message
     note(t('app.error', { message }))
+    // The one place a failure becomes visible: the notification centre, not a per-page banner.
+    noticeError(message, { title: t('notice.failed') })
+  }
+
+  // ---- the shadow -----------------------------------------------------------------------------
+  //
+  // Every settings change the service accepts — switching the machine, swapping a spool, typing a
+  // value — lands in its shadow and comes back as a revision number, both in the reply and as a
+  // `shadow_changed` event. This page keeps the highest revision it has seen, quotes it when it
+  // slices, and reloads its panels when an event carries a revision it never saw itself: that is how
+  // two views of the same machine stay in step instead of one of them silently going stale.
+  const shadow = ref<ShadowState | null>(null)
+  const knownRev = ref(0)
+  const settingsWrites = ref(0)
+
+  /** Calls anything that changes what the service holds — a setting, a machine switch, a plate or an
+   *  object — and folds the revision it answers with into what this page knows. Every write counts as
+   *  one write in flight, so an event that lands while its own request is still open is not mistaken
+   *  for another window's edit and does not yank the field the user is typing in. */
+  async function shadowCall<T>(method: string, params: Record<string, unknown>): Promise<T> {
+    settingsWrites.value += 1
+    try {
+      const out = await client.call<T>(method, params)
+      const rev = (out as { rev?: unknown } | null)?.rev
+      if (typeof rev === 'number') knownRev.value = Math.max(knownRev.value, rev)
+      return out
+    } finally {
+      settingsWrites.value -= 1
+    }
+  }
+
+  async function loadShadow() {
+    shadow.value = await client.call<ShadowState>('shadow.state')
+    knownRev.value = Math.max(knownRev.value, shadow.value.rev)
+  }
+
+  async function applyShadow(next: ShadowState) {
+    // A revision this page produced (or one already merged into the panels) needs no reload: doing
+    // one would fight the field the user is typing in.
+    const known = next.rev <= knownRev.value || settingsWrites.value > 0
+    shadow.value = next
+    knownRev.value = Math.max(knownRev.value, next.rev)
+    if (known) return
+    // Someone else moved a parameter this page shows, so both the panels and the document view are
+    // reloaded — not just the settings rows: a switch of machine changes the plate, the slots and the
+    // process in one go.
+    if (page.value === 'printer' || page.value === 'filament') await refreshMachine()
+    else await loadSettings(schemaKind.value)
+    await refreshDocument()
+    note(t('log.shadowRemote', { rev: next.rev }))
+    noticeInfo(t('notice.shadowRemote', { rev: next.rev }))
+  }
+
+  /** Writes the shadow into the preset files, exactly like the GUI's save-preset button. */
+  function savePresets() {
+    void run(async () => {
+      const out = await shadowCall<{ saved: { kind: string; name: string }[] }>('shadow.commit', {})
+      shadow.value = await client.call<ShadowState>('shadow.state')
+      note(t('log.shadowSaved', { count: out.saved.length }))
+      noticeSuccess(t('notice.shadowSaved', { count: out.saved.length }))
+    })
+  }
+
+  function discardPresets() {
+    void run(async () => {
+      await shadowCall('shadow.discard', {})
+      shadow.value = await client.call<ShadowState>('shadow.state')
+      await loadSettings(schemaKind.value)
+      note(t('log.shadowDiscarded'))
+      noticeInfo(t('notice.shadowDiscarded'))
+    })
   }
 
   async function refreshDocument() {
@@ -166,6 +248,7 @@ export function useWorkbench() {
       await refreshDocument()
       await refreshPresets()
       await refreshMachine()
+      await loadShadow()
       connected.value = true
       note(t('log.connected'))
     } catch (e) {
@@ -191,11 +274,11 @@ export function useWorkbench() {
   function loadModel() {
     const path = modelPath.value.trim()
     if (!path) {
-      error.value = t('err.modelPath')
+      complain(t('err.modelPath'))
       return
     }
     void run(async () => {
-      const added = await client.call<{ objects: number[] }>('object.add_file', {
+      const added = await shadowCall<{ objects: number[] }>('object.add_file', {
         plate: state.value?.current_plate ?? 1,
         path,
       })
@@ -206,7 +289,7 @@ export function useWorkbench() {
 
   function newProject() {
     void run(async () => {
-      await client.call('document.new')
+      await shadowCall('document.new', {})
       clearPreview()
       await refreshDocument()
       note(t('log.new'))
@@ -216,11 +299,11 @@ export function useWorkbench() {
   function openProject() {
     const path = projectPath.value.trim()
     if (!path) {
-      error.value = t('err.projectPath')
+      complain(t('err.projectPath'))
       return
     }
     void run(async () => {
-      await client.call('document.open', { path })
+      await shadowCall('document.open', { path })
       clearPreview()
       await refreshDocument()
       note(t('log.opened', { path }))
@@ -230,7 +313,7 @@ export function useWorkbench() {
   function saveProject() {
     const path = projectPath.value.trim()
     if (!path) {
-      error.value = t('err.projectPath')
+      complain(t('err.projectPath'))
       return
     }
     void run(async () => {
@@ -243,7 +326,7 @@ export function useWorkbench() {
 
   function removeObject(id: number) {
     void run(async () => {
-      await client.call('object.remove', { id })
+      await shadowCall('object.remove', { id })
       await refreshDocument()
       note(t('log.objectRemoved'))
     })
@@ -253,7 +336,7 @@ export function useWorkbench() {
     const id = selected.value
     if (id === null) return
     void run(async () => {
-      const out = await client.call<{ ids: number[] }>('object.duplicate', { id, count: 1 })
+      const out = await shadowCall<{ ids: number[] }>('object.duplicate', { id, count: 1 })
       await refreshDocument()
       note(t('log.objectDuplicated', { ids: out.ids.join(', #') }))
     })
@@ -263,7 +346,7 @@ export function useWorkbench() {
     const id = selected.value
     if (id === null) return
     void run(async () => {
-      await client.call('object.transform', { id, translate: [move.value.x, move.value.y, move.value.z] })
+      await shadowCall('object.transform', { id, translate: [move.value.x, move.value.y, move.value.z] })
       await refreshDocument()
       note(t('log.moved', { x: move.value.x, y: move.value.y, z: move.value.z }))
     })
@@ -273,7 +356,7 @@ export function useWorkbench() {
     const id = selected.value
     if (id === null) return
     void run(async () => {
-      await client.call('object.transform', { id, rotate: rotateDeg.value })
+      await shadowCall('object.transform', { id, rotate: rotateDeg.value })
       await refreshDocument()
       note(t('log.rotated', { degrees: rotateDeg.value }))
     })
@@ -283,7 +366,7 @@ export function useWorkbench() {
     const id = selected.value
     if (id === null) return
     void run(async () => {
-      await client.call('object.transform', { id, scale: scaleFactor.value })
+      await shadowCall('object.transform', { id, scale: scaleFactor.value })
       await refreshDocument()
       note(t('log.scaled', { factor: scaleFactor.value }))
     })
@@ -304,7 +387,7 @@ export function useWorkbench() {
 
   function addPlate() {
     void run(async () => {
-      await client.call('plate.add', {})
+      await shadowCall('plate.add', {})
       await refreshDocument()
       note(t('log.plateAdded'))
     })
@@ -312,7 +395,7 @@ export function useWorkbench() {
 
   function selectPlate(plate: number) {
     void run(async () => {
-      await client.call('plate.select', { plate })
+      await shadowCall('plate.select', { plate })
       clearPreview()
       await refreshDocument()
     })
@@ -322,7 +405,7 @@ export function useWorkbench() {
    *  second plate gets a starting point instead of an empty bed. */
   function duplicatePlate(plate: number) {
     void run(async () => {
-      const out = await client.call<{ plate: number; plates: number }>('plate.duplicate', { plate })
+      const out = await shadowCall<{ plate: number; plates: number }>('plate.duplicate', { plate })
       await refreshDocument()
       note(t('log.plateDuplicated', { plate: out.plate, plates: out.plates }))
     })
@@ -330,7 +413,7 @@ export function useWorkbench() {
 
   function removePlate(plate: number) {
     void run(async () => {
-      const out = await client.call<{ plates: number }>('plate.remove', { plate })
+      const out = await shadowCall<{ plates: number }>('plate.remove', { plate })
       clearPreview()
       await refreshDocument()
       note(t('log.plateRemoved', { plate, plates: out.plates }))
@@ -341,7 +424,7 @@ export function useWorkbench() {
     const trimmed = name.trim()
     if (!trimmed) return
     void run(async () => {
-      await client.call('plate.rename', { plate, name: trimmed })
+      await shadowCall('plate.rename', { plate, name: trimmed })
       await refreshDocument()
       note(t('log.plateRenamed', { plate, name: trimmed }))
     })
@@ -351,7 +434,7 @@ export function useWorkbench() {
 
   function applyPresets() {
     void run(async () => {
-      await client.call('preset.set', {
+      await shadowCall('preset.set', {
         printer: printer.value,
         process: process.value,
         filament: filament.value,
@@ -371,7 +454,7 @@ export function useWorkbench() {
   function setSlot(slot: number, name: string) {
     if (!name) return
     void run(async () => {
-      await client.call('filament.set', { slot, name })
+      await shadowCall('filament.set', { slot, name })
       await refreshMachine()
       await refreshDocument()
       note(t('log.slotSet', { slot, name }))
@@ -380,7 +463,7 @@ export function useWorkbench() {
 
   function setObjectFilament(id: number, filamentIndex: number) {
     void run(async () => {
-      await client.call('object.set_filament', { id, filament: filamentIndex })
+      await shadowCall('object.set_filament', { id, filament: filamentIndex })
       note(t('log.objectFilament', { id, slot: filamentIndex }))
     })
   }
@@ -391,11 +474,13 @@ export function useWorkbench() {
     schemaKind.value = kind
     const loaded = await client.call<PresetSchema>('preset.schema', { kind })
     schema.value = loaded
-    const values = await client.call<{ config: Record<string, unknown> }>('config.get', {
+    const values = await client.call<{ config: Record<string, unknown>; rev?: number; dirty?: string[] }>('config.get', {
       scope: 'preset',
       kind,
     })
     configValues.value = values.config
+    if (typeof values.rev === 'number') knownRev.value = Math.max(knownRev.value, values.rev)
+    dirtyKeys.value = new Set(values.dirty ?? [])
   }
 
   function switchSettings(kind: SettingsKind) {
@@ -409,13 +494,15 @@ export function useWorkbench() {
    *  option (bed size, thumbnails) actually take effect. */
   function setOption(key: string, value: string | number | boolean) {
     void run(async () => {
-      await client.call('config.set', {
+      const out = await shadowCall<{ rev?: number }>('config.set', {
         scope: 'preset',
         kind: schemaKind.value,
         config: { [key]: value },
       })
       configValues.value = { ...configValues.value, [key]: value }
-      note(`${key} = ${String(value)}`)
+      dirtyKeys.value = new Set([...dirtyKeys.value, key])
+      if (typeof out.rev === 'number') shadow.value = shadow.value ? { ...shadow.value, rev: out.rev } : shadow.value
+      note(t('log.optionSet', { key, value: String(value) }))
     })
   }
 
@@ -426,7 +513,7 @@ export function useWorkbench() {
     if (!doc) return
     const out = outDir.value.trim()
     if (!out) {
-      error.value = t('err.outputDir')
+      complain(t('err.outputDir'))
       return
     }
     busy.value = true
@@ -434,16 +521,28 @@ export function useWorkbench() {
     error.value = ''
     percent.value = 0
     preview.value = null
+    const rev = knownRev.value
     void (async () => {
       try {
-        const started = await client.call<{ job: string }>('slice.start', {
+        const started = await client.call<{ job: string; rev?: number }>('slice.start', {
           plates: [doc.current_plate],
           export: { dir: out, name: 'plate' },
+          rev,
         })
         note(t('log.sliceStarted', { job: started.job }))
       } catch (e) {
         busy.value = false
         idle.value = true
+        // -32009: the settings moved on since this page last looked. Reload them and say so, rather
+        // than slicing with values the panel is not showing.
+        if ((e as { code?: number })?.code === -32009) {
+          note(t('log.shadowStale'))
+          noticeWarning(t('notice.shadowStale'))
+          shadow.value = await client.call<ShadowState>('shadow.state')
+          knownRev.value = Math.max(knownRev.value, shadow.value.rev)
+          await loadSettings(schemaKind.value)
+          await refreshDocument()
+        }
         fail(e)
       }
     })()
@@ -462,6 +561,8 @@ export function useWorkbench() {
     idle.value = true
     if (!payload.ok) {
       note(t('log.sliceFailed', { reason: payload.error ?? t('err.unknown') }))
+      // A failed slice is a decision point, not news: the wx app shows a modal and so does this.
+      openDialog(payload.error ?? t('err.unknown'), { level: 'error', title: t('notice.sliceFailed') })
       return
     }
     try {
@@ -471,6 +572,7 @@ export function useWorkbench() {
       )
       gcodePath.value = result.result.files[0]?.path ?? ''
       note(t('log.sliceDone', { path: gcodePath.value }))
+      noticeSuccess(t('notice.sliceDone', { path: gcodePath.value }))
       // Slicing is what makes the preview meaningful, so step into it the way the wx app does when
       // it switches to the Preview tab after a slice — and pick up the thumbnail the G-code now
       // carries.
@@ -645,6 +747,29 @@ export function useWorkbench() {
           busy.value = false
           void refreshDocument()
           note(t('log.arranged'))
+        } else if (event === 'shadow_changed') {
+          void applyShadow(data as unknown as ShadowState)
+        } else if (event === 'notice') {
+          // The service can raise a message of its own — a background job, a long operation that
+          // finished while nobody was looking. It goes into the same centre as everything else, so
+          // there is one place that decides how a message looks.
+          const payload = data as {
+            level?: string
+            key?: string
+            title?: string
+            message?: string
+            params?: Record<string, string | number>
+            dialog?: boolean
+          }
+          const level = (payload.level ?? 'info') as 'info' | 'success' | 'warning' | 'error'
+          // The service names one of the shell's strings and fills it, so the message is translated
+          // here with the rest of the interface; its own English sentence is the fallback for a
+          // client that predates the key.
+          const text = payload.key ? t(payload.key, payload.params ?? {}) : (payload.message ?? '')
+          if (!text) return
+          note(text)
+          if (payload.dialog) openDialog(text, { level, title: payload.title ?? '' })
+          else toast(level, text, { title: payload.title ?? '' })
         }
       },
       (open) => {
@@ -732,6 +857,11 @@ export function useWorkbench() {
     setObjectFilament,
     switchSettings,
     setOption,
+    shadow,
+    knownRev,
+    dirtyKeys,
+    savePresets,
+    discardPresets,
     slice,
     cancel,
     clearPreview,

@@ -212,3 +212,31 @@ Still contract-only, and returning `-32601` until implemented: `plate.remove`, `
 
 `preset.schema` 的 `type` 是 ConfigOptionType 的直译（float / int / percent / bool / enum / string /
 points / floats / strings / bools / …），工作室按这个决定用哪种编辑器，不猜。
+
+## 影子（shadow）：所有影响切片的状态只有一个入口
+
+切片结果由三样东西决定——选中的机器/工艺/耗材、预设里的参数值、以及每个对象自己的覆盖参数。这三样都只经过 `SlicerService::Shadow`，任何写方法都不直接改 bundle 或模型对象：
+
+| 方法 | 参数 | 结果 |
+| --- | --- | --- |
+| `shadow.state` | — | `{rev, dirty, keys, printer, process, filaments[], overlays:[{preset,keys}], objects:[{object,keys}]}` |
+| `shadow.commit` | — | `{saved:[{kind,name}]}`：把影子写进预设文件（同 GUI 的保存预设） |
+| `shadow.discard` | — | `{rev, …}`：丢掉未保存的覆盖并重选各预设 |
+
+规则：
+
+- **一次变更一个 rev**。`preset.set`、`filament.set`、`config.set`（三种 scope）、`shadow.commit`、`shadow.discard`、`document.new/open`、`plate.select/add/remove/duplicate/rename`、`object.add_file/remove/duplicate/transform/set_filament` 都会把 `m_shadow.rev` 加一并广播 `shadow_changed`，并在自己的返回值里带上同一个 `rev`。客户端据此判断"这条事件是不是我自己刚干的"。
+- **覆盖按预设名分键**（`"<kind>:<preset name>"` → key → value），对象的覆盖按对象 id 分键。换机器不会把旧机器的床尺寸带过去，换文档会清空整个影子（对象 id 已经换了含义）。
+- **重放顺序**：先重放选择（机器 → `update_compatible(Always)` → 工艺 → 各槽耗材），再按当前选中的预设与对象写回覆盖，最后 `load_current_presets()` + `plater->update()`。选择的预设若从未在配置向导里安装过（`is_visible == false`），先按 GUI 的做法把它置为可见，否则 `select_preset_by_name` 会静默回落到第一个可见预设，看起来"切换成功但没换"。
+- **未知键直接拒绝**：`config.set` 会先校验键是否属于该预设的 config（对象 scope 校验 `print_config_def`，因为对象只携带被覆盖过的那几项），未知键回 `-32602`，不进影子——否则键会永远躺在影子里，界面以为生效了。
+- **切片带 rev**：`slice.start` 先重放影子，再比对请求里带的 `rev`；不一致回 `-32009`，客户端重新拉一次状态再切。`job.status` / `job.result` 会回带切片时用的 `rev`。
+
+## 通知事件
+
+`notice` 事件让服务端（尤其是后台任务）也能往界面的通知中心送一条消息，而不用每个调用方自己拼横幅：
+
+```json
+{"event":"notice","data":{"level":"info|success|warning|error","key":"notice.arranged","message":"Arrangement finished","params":{},"dialog":false}}
+```
+
+`key` 是壳自己的消息键，`params` 填占位符——这样消息跟随界面语言；`message` 是给不认识这个键的客户端的英文兜底。`dialog:true` 表示要停下来等一次点击，否则是几秒后自动消失的 toast。目前 `object.arrange` 完成时发这条事件。

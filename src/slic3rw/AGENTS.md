@@ -119,6 +119,24 @@ The generated catalogs under `web/src/locales/` (21 languages, both layers) come
 locales:check` fails when the checked-in catalogs are stale. A message no catalog knows falls back to
 English, so an English line in a translated page means the sentence is the shell's own, not upstream's.
 
+## 7d. One write path, one voice
+
+Every parameter that can change a slice — the machine, the process, a spool, a preset value, an
+object's own override — is written through `SlicerService::Shadow` and replayed by `apply_shadow()`.
+No write method touches the preset bundle or a model object directly, and every write bumps
+`m_shadow.rev`, broadcasts `shadow_changed` and returns the same `rev`. A page that adds a new
+setting must add it to the shadow, not to a second path: two paths is what makes one panel show a
+value the slicer is not using (D-019).
+
+On the studio side every write goes through `shadowCall()` so the page knows which revisions are its
+own. Do not call `client.call` directly for anything that mutates state, or the page will treat its
+own change as another window's and reload under the user's cursor.
+
+A message reaches the user only through `web/src/lib/notifications.ts` (`toast` / `openDialog`); a
+component never renders its own banner, alert or inline error strip. The service may raise one too,
+with the `notice` event carrying a `key` and `params` so the shell renders it in the current
+language (D-020).
+
 ## 8. Build and test
 
 `cmake`, `ctest` and `git` are **not on `PATH`** in this environment; call them by full path
