@@ -27,13 +27,20 @@ const props = defineProps<{
   query: string
   values: Record<string, unknown>
   busy: boolean
+  dirty: Set<string>
 }>()
 
 const emit = defineEmits<{
   (e: 'switch', kind: SettingsKind): void
   (e: 'update:query', value: string): void
   (e: 'set', key: string, value: string | number | boolean): void
+  (e: 'save'): void
+  (e: 'discard'): void
 }>()
+
+/** How many of the edits in the shadow belong to this page. The service counts them per preset kind,
+ *  so a filament page does not report the machine's unsaved keys. */
+const dirtyCount = computed(() => props.dirty.size)
 
 const kinds: { id: SettingsKind; key: string }[] = [
   { id: 'process', key: 'settings.kind.process' },
@@ -75,7 +82,9 @@ function shown(option: PresetOption): string {
 }
 
 function dirty(option: PresetOption): boolean {
-  return edited.value[option.key] !== undefined
+  // Either typed here and not yet acknowledged, or accepted by the service and not saved yet — the
+  // second case is what makes the mark survive a page reload.
+  return edited.value[option.key] !== undefined || props.dirty.has(option.key)
 }
 
 function edit(option: PresetOption, raw: string) {
@@ -126,6 +135,18 @@ function toggleCategory(category: string) {
         @input="emit('update:query', ($event.target as HTMLInputElement).value)"
       />
       <span class="count">{{ t('settings.count', { count: schema?.count ?? 0 }) }}</span>
+      <!-- The shadow: what was changed and not saved yet, and the two buttons the wx panel has for it.
+           Nothing here writes a preset file; the service keeps the changes alive across preset switches
+           and slices from them, and 「保存预设」 is the moment they become the preset. -->
+      <div v-if="dirtyCount" class="shadow">
+        <span class="dirty-count">{{ t('settings.dirty', { count: dirtyCount }) }}</span>
+        <button class="shadow-action" data-action="save-preset" :disabled="busy" @click="emit('save')">
+          {{ t('settings.save') }}
+        </button>
+        <button class="shadow-action" data-action="discard-preset" :disabled="busy" @click="emit('discard')">
+          {{ t('settings.discard') }}
+        </button>
+      </div>
     </div>
 
     <div v-if="!schema" class="empty">{{ t('settings.empty') }}</div>

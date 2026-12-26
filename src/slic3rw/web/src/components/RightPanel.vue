@@ -190,7 +190,10 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
         :query="wb.schemaQuery.value"
         :values="wb.configValues.value"
         :busy="wb.busy.value"
+        :dirty="wb.dirtyKeys.value"
         @switch="wb.switchSettings"
+        @save="wb.savePresets"
+        @discard="wb.discardPresets"
         @update:query="wb.schemaQuery.value = $event"
         @set="wb.setOption"
       />
@@ -213,7 +216,10 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
         :query="wb.schemaQuery.value"
         :values="wb.configValues.value"
         :busy="wb.busy.value"
+        :dirty="wb.dirtyKeys.value"
         @switch="wb.switchSettings"
+        @save="wb.savePresets"
+        @discard="wb.discardPresets"
         @update:query="wb.schemaQuery.value = $event"
         @set="wb.setOption"
       />
@@ -234,7 +240,10 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
         :query="wb.schemaQuery.value"
         :values="wb.configValues.value"
         :busy="wb.busy.value"
+        :dirty="wb.dirtyKeys.value"
         @switch="wb.switchSettings"
+        @save="wb.savePresets"
+        @discard="wb.discardPresets"
         @update:query="wb.schemaQuery.value = $event"
         @set="wb.setOption"
       />

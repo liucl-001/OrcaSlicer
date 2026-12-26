@@ -11,6 +11,7 @@
 // picker for a path on the service's disk, so a path has to be typed until the service grows a browse
 // endpoint. It is marked as a stand-in rather than dressed up as the real thing.
 import { computed, onMounted } from 'vue'
+import Notifications from './components/Notifications.vue'
 import PlateBar from './components/PlateBar.vue'
 import PreviewBar from './components/PreviewBar.vue'
 import RightPanel from './components/RightPanel.vue'
@@ -42,11 +43,6 @@ onMounted(() => wb.start())
       @slice="wb.slice"
       @cancel="wb.cancel"
     />
-
-    <div v-if="wb.error.value" class="errorbar">
-      {{ wb.error.value }}
-      <button class="close" @click="wb.error.value = ''">✕</button>
-    </div>
 
     <div class="middle">
       <div class="canvas">
@@ -127,6 +123,8 @@ onMounted(() => wb.start())
       </span>
       <span v-if="!wb.log.value.length" class="line">{{ t('log.empty') }}</span>
     </div>
+
+    <Notifications />
   </div>
 </template>
 
@@ -161,24 +159,6 @@ onMounted(() => wb.start())
   background: rgba(24, 26, 30, 0.9);
   border: 1px solid #2c2f36;
   border-radius: 5px;
-}
-
-.errorbar {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 12px;
-  font-size: 12px;
-  color: #ffd7d7;
-  background: #4a1f24;
-  border-bottom: 1px solid #6b2a30;
-}
-
-.errorbar .close {
-  color: inherit;
-  background: transparent;
-  border: none;
-  cursor: pointer;
 }
 
 .pathbar {
