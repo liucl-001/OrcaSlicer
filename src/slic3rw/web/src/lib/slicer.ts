@@ -189,6 +189,19 @@ export interface PlateInfo {
   objects: number
 }
 
+/** Support enforcer or blocker volumes, already in world coordinates. */
+export interface SupportVolume {
+  object: number
+  role: 'enforcer' | 'blocker'
+  vertices: number[]
+  triangles: number[]
+}
+
+export interface SupportsPreview {
+  volumes: SupportVolume[]
+  result: { sliced: boolean; segments?: number; bbox?: BBox }
+}
+
 export interface JobStatus {
   job: string
   state: 'idle' | 'queued' | 'running' | 'done' | 'failed' | 'cancelled'

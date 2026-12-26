@@ -16,6 +16,9 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/lib/**/*.ts'],
+      // Not the default `coverage/`: a stale directory inside the tree gets locked by the virus
+      // scanner between runs and the report then fails on mkdir. node_modules is already ignored.
+      reportsDirectory: 'node_modules/.cache/coverage',
       thresholds: { lines: 80, functions: 80, statements: 80, branches: 75 },
     },
   },

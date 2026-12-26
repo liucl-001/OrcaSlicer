@@ -8,8 +8,17 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import type { BBox, BedInfo, LayerPreview, MeshInfo, SeamPreview } from '../lib/slicer'
-import { bedOutline, bedPlate, frameBox, layerPaths, meshGeometry, overhangGeometry, seamPoints } from '../lib/scene'
+import type { BBox, BedInfo, LayerPreview, MeshInfo, SeamPreview, SupportVolume } from '../lib/slicer'
+import {
+  bedOutline,
+  bedPlate,
+  frameBox,
+  layerPaths,
+  meshGeometry,
+  overhangGeometry,
+  seamPoints,
+  supportGeometry,
+} from '../lib/scene'
 
 const props = defineProps<{
   bed: BedInfo | null
@@ -18,6 +27,7 @@ const props = defineProps<{
   seam: SeamPreview | null
   /** Facet indices into each object's merged mesh, keyed by object id. */
   overhang: Record<number, number[]> | null
+  supports: SupportVolume[]
   showTravel: boolean
 }>()
 
@@ -134,15 +144,34 @@ function buildLayers(preview: LayerPreview | null, showTravel: boolean) {
     )
 }
 
-/** Seam markers and overhang facets ride in their own group so switching previews cannot leave a
- *  stale overlay behind. */
-function buildMarkers(seam: SeamPreview | null, overhang: Record<number, number[]> | null, meshes: MeshInfo[]) {
+/** Seam markers, overhang facets and support volumes ride in their own group so switching previews
+ *  cannot leave a stale overlay behind. */
+function buildMarkers(
+  seam: SeamPreview | null,
+  overhang: Record<number, number[]> | null,
+  supports: SupportVolume[],
+  meshes: MeshInfo[],
+) {
   disposeGroup(markerGroup)
   if (seam && seam.points.length) {
     markerGroup.add(
       new THREE.Points(
         seamPoints(seam),
         new THREE.PointsMaterial({ color: 0xff6b6b, size: 4, sizeAttenuation: false }),
+      ),
+    )
+  }
+  for (const volume of supports) {
+    markerGroup.add(
+      new THREE.Mesh(
+        supportGeometry(volume),
+        new THREE.MeshBasicMaterial({
+          color: volume.role === 'enforcer' ? 0x54d38a : 0xe0703c,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.35,
+          depthWrite: false,
+        }),
       ),
     )
   }
@@ -268,8 +297,8 @@ watch(() => props.bed, (bed) => { buildBed(bed); buildGrid(bed); fit() }, { imme
 watch(() => props.meshes, (meshes) => { buildObjects(meshes); fit() }, { deep: false })
 watch(() => [props.layers, props.showTravel] as const, ([layers, travel]) => buildLayers(layers, travel))
 watch(
-  () => [props.seam, props.overhang, props.meshes] as const,
-  ([seam, overhang, meshes]) => buildMarkers(seam, overhang, meshes),
+  () => [props.seam, props.overhang, props.supports, props.meshes] as const,
+  ([seam, overhang, supports, meshes]) => buildMarkers(seam, overhang, supports, meshes),
 )
 
 defineExpose({ fit })

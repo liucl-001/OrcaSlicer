@@ -16,6 +16,7 @@ import {
   meshGeometry,
   overhangGeometry,
   seamPoints,
+  supportGeometry,
   unionBox,
 } from '../src/lib/scene'
 import type { BBox, BedInfo, LayerPreview, MeshInfo, SeamPreview } from '../src/lib/slicer'
@@ -140,6 +141,21 @@ describe('overhangGeometry', () => {
 
   it('produces an empty geometry when nothing overhangs', () => {
     expect(positions(overhangGeometry(tetra, [])).length).toBe(0)
+  })
+})
+
+describe('supportGeometry', () => {
+  it('uses the world-space vertices the service sent, without re-centring them', () => {
+    const geometry = supportGeometry({
+      object: 0,
+      role: 'enforcer',
+      vertices: [100, 100, 0, 110, 100, 0, 100, 110, 5],
+      triangles: [0, 1, 2],
+    })
+    const array = positions(geometry)
+    expect(Array.from(array.slice(0, 3))).toEqual([100, 100, 0])
+    expect(geometry.getIndex()?.count).toBe(3)
+    expect(geometry.getAttribute('normal').count).toBe(3)
   })
 })
 

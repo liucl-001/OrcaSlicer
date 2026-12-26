@@ -52,7 +52,7 @@ There are two kinds of methods, and mixing them is how a client ends up implemen
 | `object.add_mesh` | `{plate, upload, name}` | `{objects:[…]}` |
 | `object.remove` | `{id}` | `{removed, objects}` |
 | `object.duplicate` | `{id, count?}` | `{ids:[…], objects}` |
-| `object.transform` | `{plate, id, translate?, rotate?, scale?}` | `{object}` |
+| `object.transform` | `{id, translate?, rotate?, scale?}` | `{id, bbox}` |
 | `object.arrange` | `{plate}` | `{started:true}`, then the `arrange.done` event |
 | `object.info` | `{plate, id}` | `{bbox, volume, facets, warnings:[…]}` |
 | `object.mesh` | `{id}` | `{id, name, vertices:[…], indices:[…], parts:[…], bbox}` |
@@ -64,6 +64,10 @@ per-object config come along — and each copy is shifted `(bbox width + 5 mm) �
 on top of anything. `object.arrange` cannot answer synchronously: arrangement is a UI job that finalises in
 the main loop, and the caller is blocking that loop. It answers `{started:true}`, and the end of the
 arrangement arrives as `arrange.done`.
+
+`object.transform` takes `translate` in millimetres, `rotate` in **degrees** about Z and `scale` as a
+factor. Degrees, because that is the unit a person reads off a dialog; the conversion to the radians
+libslic3r wants happens at the boundary, once, instead of in every client.
 
 `object.add_mesh` takes an **upload handle**, not a JSON array of vertices: mesh payloads are binary and
 large, and pushing them through JSON is how a 2-million-vertex import turns into a 30 s request. The
@@ -82,20 +86,23 @@ library are a different product and are not part of this contract.**
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `preset.list` | `{kind:"all"\|"printer"\|"filament"\|"process"}` | `{printer:[{name, id}], process:[…], filament:[…]}`, only the requested keys |
+| `preset.list` | `{kind:"all"\|"printer"\|"filament"\|"process"}` | `{printer:[{name, source, selected}], process:[…], filament:[…]}`, only the requested keys |
 | `preset.get` | `{kind, id}` | `{config:{…}}` |
 | `preset.set` | `{printer?, process?, filament?}` | `{ok:true}` |
 | `preset.save` | `{kind, id, config, name?}` | `{id}` |
 | `config.get` | `{plate, scope:"plate"\|"object", id?}` | `{config:{…}}` |
 | `config.set` | `{plate, scope, id?, config}` | `{config:{…}}` |
 
-Presets include the user's own directory, so a plate configured in the GUI opens here unchanged.
+Presets include the user's own directory, so a plate configured in the GUI opens here unchanged. Both
+`preset.list` and the `presets` block of `document.state` list each preset name **once**: the bundle can
+carry the same name under several vendors, and selection is by name, so a repeat only lengthens the
+picker.
 
 ### Derived geometry (preview)
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `supports.preview` | `{plate}` | `{volumes:[{object, role:"enforcer"\|"blocker", vertices, triangles}], painted:[…], result:{sliced, segments, bbox}}` |
+| `supports.preview` | `{plate}` | `{volumes:[{object, role:"enforcer"\|"blocker", vertices:[…], triangles:[…]}], result:{sliced, segments, bbox}}` |
 | `overhang.preview` | `{plate, angle?}` | `{angle, faces:[{object, volume, faces:[…]}]}` |
 | `seam.preview` | `{plate}` | `{points:[{x, y, z, layer_id, source:"processor"\|"wall_start"}], count}` |
 | `layer.preview` | `{plate, from, to, mode:"extrusion"\|"travel"\|"both"}` | `{layers:[{index, layer_id, z, extrusion?, support?, travel?}], layer_count, from, to}` |

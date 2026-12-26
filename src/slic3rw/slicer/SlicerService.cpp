@@ -1162,12 +1162,14 @@ json SlicerService::supports_preview(const json &p)
     // 1. The volumes the slicer will treat as support: enforcers and blockers.
     //    Their triangles go out as they are, already in world coordinates.
     json volumes = json::array();
-    json painted = json::array();
-    run_on_main([&volumes, &painted]() {
+    run_on_main([&volumes]() {
         Slic3r::GUI::Plater *plater = require_plater();
         const Slic3r::Model &model  = plater->model();
         for (size_t i = 0; i < model.objects.size(); ++i) {
             const Slic3r::ModelObject *object = model.objects[i];
+            const Slic3r::Transform3d trafo =
+                object->instances.empty() ? Slic3r::Transform3d::Identity()
+                                          : object->instances.front()->get_matrix();
             for (const Slic3r::ModelVolume *volume : object->volumes) {
                 const char *role = nullptr;
                 if (volume->type() == Slic3r::ModelVolumeType::SUPPORT_ENFORCER)
@@ -1177,13 +1179,25 @@ json SlicerService::supports_preview(const json &p)
                 if (role == nullptr)
                     continue;
 
-                const ::indexed_triangle_set &its = volume->mesh().its;
-                json vertices = json::array();
-                json triangles = json::array();
-                for (const auto &v : its.vertices)
-                    vertices.push_back(json{v.x(), v.y(), v.z()});
-                for (const auto &t : its.indices)
-                    triangles.push_back(json{(int) t(0), (int) t(1), (int) t(2)});
+                const ::indexed_triangle_set &its    = volume->mesh().its;
+                const Slic3r::Transform3d     matrix = trafo * volume->get_matrix();
+                // Flat arrays and world coordinates, same as object.mesh: an enforcer drawn where
+                // the model is not would be worse than not drawing it at all.
+                std::vector<float>  vertices;
+                std::vector<int>    triangles;
+                vertices.reserve(its.vertices.size() * 3);
+                triangles.reserve(its.indices.size() * 3);
+                for (const Slic3r::Vec3f &vertex : its.vertices) {
+                    const Slic3r::Vec3d world = matrix * vertex.cast<double>();
+                    vertices.push_back((float) world.x());
+                    vertices.push_back((float) world.y());
+                    vertices.push_back((float) world.z());
+                }
+                for (const auto &t : its.indices) {
+                    triangles.push_back((int) t(0));
+                    triangles.push_back((int) t(1));
+                    triangles.push_back((int) t(2));
+                }
                 volumes.push_back(json{{"object", (int) i},
                                        {"role", role},
                                        {"vertices", std::move(vertices)},
@@ -1212,9 +1226,7 @@ json SlicerService::supports_preview(const json &p)
         // no slice yet: keep the model-side answer
     }
 
-    return json{{"volumes", std::move(volumes)},
-                {"painted", std::move(painted)},
-                {"result", std::move(result_block)}};
+    return json{{"volumes", std::move(volumes)}, {"result", std::move(result_block)}};
 }
 
 json SlicerService::overhang_preview(const json &p)

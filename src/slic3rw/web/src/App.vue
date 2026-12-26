@@ -18,6 +18,8 @@ import {
   type PresetLists,
   type SeamPreview,
   type PlateInfo,
+  type SupportsPreview,
+  type SupportVolume,
 } from './lib/slicer'
 
 const client = new SlicerClient()
@@ -54,10 +56,11 @@ const modelPath = ref('')
 const projectPath = ref('')
 const outDir = ref('')
 
-const previewMode = ref<'none' | 'layer' | 'seam' | 'overhang'>('none')
+const previewMode = ref<'none' | 'layer' | 'seam' | 'overhang' | 'supports'>('none')
 const preview = ref<LayerPreview | null>(null)
 const seam = ref<SeamPreview | null>(null)
 const overhangFaces = ref<Record<number, number[]> | null>(null)
+const supports = ref<SupportVolume[]>([])
 const layerLimit = ref(0)
 const showTravel = ref(false)
 const previewBusy = ref(false)
@@ -397,11 +400,32 @@ async function showOverhang() {
   }
 }
 
+async function showSupports() {
+  if (!state.value) return
+  previewBusy.value = true
+  previewMode.value = 'supports'
+  preview.value = null
+  seam.value = null
+  overhangFaces.value = null
+  try {
+    const out = await client.call<SupportsPreview>('supports.preview', { plate: state.value.current_plate })
+    supports.value = out.volumes
+    const enforcers = out.volumes.filter((v) => v.role === 'enforcer').length
+    const blockers = out.volumes.length - enforcers
+    note(`支撑：${enforcers} 个强制区 / ${blockers} 个阻挡区${out.result.sliced ? `，已切片支撑 ${out.result.segments ?? 0} 段` : ''}`)
+  } catch (e) {
+    fail(e)
+  } finally {
+    previewBusy.value = false
+  }
+}
+
 function clearPreview() {
   previewMode.value = 'none'
   preview.value = null
   seam.value = null
   overhangFaces.value = null
+  supports.value = []
 }
 
 let closeEvents: (() => void) | null = null
@@ -550,6 +574,9 @@ onBeforeUnmount(() => closeEvents?.())
           <button class="tiny" :class="{ active: previewMode === 'overhang' }" :disabled="previewBusy || !connected" @click="showOverhang">
             悬垂
           </button>
+          <button class="tiny" :class="{ active: previewMode === 'supports' }" :disabled="previewBusy || !connected" @click="showSupports">
+            支撑
+          </button>
           <button class="tiny" :disabled="previewMode === 'none'" @click="clearPreview">关闭</button>
         </div>
         <label class="check">
@@ -572,6 +599,7 @@ onBeforeUnmount(() => closeEvents?.())
           :layers="shownLayers"
           :seam="seam"
           :overhang="overhangFaces"
+          :supports="supports"
           :show-travel="showTravel"
         />
         <div v-if="busy" class="progress">

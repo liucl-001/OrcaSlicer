@@ -120,6 +120,18 @@ It rebuilds with `SLIC3RW_COVERAGE=ON` (`/Zi /Od`, otherwise the optimiser merge
 suite under `Microsoft.CodeCoverage.Console`, and exits non-zero if any file under
 `src/slic3rw/src/transport` is below the threshold. Per-file, not a blended average.
 
+The web page has its own suite, because its logic is where a silent regression costs a blank screen:
+
+```powershell
+npm --prefix src/slic3rw/web test        # vitest, jsdom
+npm --prefix src/slic3rw/web run coverage
+```
+
+`tests/scene.test.ts` checks the geometry builders against the numbers the service sends;
+`tests/slicer.test.ts` checks the RPC envelope, error-code pass-through, token handling and event
+subscription. Coverage is scoped to `src/lib` (the pure modules a test can reach without a canvas) and
+must stay at or above 80% — currently ~95%. A new builder or client rule needs a case here.
+
 ## 9. Working agreements
 
 - **Small steps, committed.** One runnable step, one commit. Do not accumulate a large dirty tree.

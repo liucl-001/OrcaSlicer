@@ -7,7 +7,7 @@
 // builders here (rather than inside the component) means they can be unit-tested without a canvas.
 
 import * as THREE from 'three'
-import type { BBox, BedInfo, LayerPreview, MeshInfo, SeamPreview } from './slicer'
+import type { BBox, BedInfo, LayerPreview, MeshInfo, SeamPreview, SupportVolume } from './slicer'
 
 export function bedOutline(bed: BedInfo): THREE.BufferGeometry {
   const points = bed.shape.map(([x, y]) => new THREE.Vector3(x, y, 0))
@@ -94,6 +94,16 @@ export function overhangGeometry(mesh: MeshInfo, facets: number[]): THREE.Buffer
   }
   const geometry = new THREE.BufferGeometry()
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  geometry.computeVertexNormals()
+  return geometry
+}
+
+/** A support enforcer or blocker as its own geometry. Enforcers read as "supports go here", blockers
+ *  as "never here", so they are drawn in different colours by the caller. */
+export function supportGeometry(volume: SupportVolume): THREE.BufferGeometry {
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(volume.vertices, 3))
+  geometry.setIndex(volume.triangles)
   geometry.computeVertexNormals()
   return geometry
 }

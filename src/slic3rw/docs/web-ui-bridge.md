@@ -1,67 +1,71 @@
-# Web UI：页面与宿主之间的契约
+# Web UI：页面怎么跟程序说话
 
-界面层从 wx 控件迁到 WebView 里的 Vue 应用。这份文档定的是**页面和宿主怎么说话**——它比选哪个框架重要得多，因为协议一改，所有页面都得返工。
+界面层是 WebView 里的 Vue 应用。这份文档定的是**页面和程序之间唯一的契约**：一条回环 HTTP 服务上的 JSON-RPC 加 SSE。协议改一次所有页面都要返工，所以写清楚。
 
-## 1. 分工
+## 1. 只有一条通道
 
-- **宿主（C++/wx）**：拥有真实状态（Model、Plater、切片、设置），拥有系统能力（文件、网络、注册表/钥匙串），拥有 3D 之外的窗口外壳。
-- **页面（Vue）**：拥有视图状态（选中项、展开收起、输入焦点）、布局、样式、动画、图表与 three.js 场景。
-- 二者之间只有下面三条通道，没有共享内存、没有指针、没有 wx 对象。
+- **切片服务 `slic3rw_slicer`**：拥有真实状态（Model、Plater、预设、切片）。它监听 `127.0.0.1:<port>`，只做三件事：`POST /rpc`、`GET /events`、`GET /health`。
+- **页面（Vue3 + three.js）**：拥有视图状态（选中项、相机、滑块位置）、布局与样式。
+- **两者之间只有 HTTP**：没有 `postMessage`、没有自定义 scheme、没有共享内存、没有 wx 对象。页面用 `fetch` 调方法，用 `EventSource` 收事件。
 
-页面不允许直接读文件、不允许自己发网络请求（除自定义 scheme 下的资源与 blob），一切经宿主，原因是权限提示、代理、证书、离线策略都只在宿主侧有一份。
+这么定的原因只有一条：切片服务本来就要被本机其他进程用（studio 壳、pluginhost、命令行），协议必须先对"陌生进程"成立；页面只是又一个客户端，不为它单开一条只有 WebView 才有的通道。
 
-## 2. 三条通道
-
-| 通道 | 方向 | 传输 | 用途 |
-| --- | --- | --- | --- |
-| `req` / `res` | 页面 → 宿主 → 页面 | `postMessage` 字符串（JSON） | 方法调用，一问一答 |
-| `event` | 双向 | 同上 | 宿主推状态变化；页面推用户意图给插件/宿主 |
-| `blob` | 页面 ← 宿主 | 自定义 scheme 的 HTTP GET（`app://blob/<token>`） | 大块二进制：网格顶点、G-code 路径段、缩略图 |
-
-**为什么大块数据不走 postMessage**：WebView2 的 `postMessageWithAdditionalObjects` 只有它自己有，WKWebView 与 WebKitGTK 没有等价物；统一成"宿主登记一块缓冲 → 给页面一个不可猜的 token → 页面用 fetch 拿 ArrayBuffer"，三平台一条路径，还能顺带拿到 range 请求与缓存语义。
-
-## 3. 帧格式
+## 2. 帧格式
 
 ```jsonc
-// 页面 -> 宿主
-{"v":1,"kind":"req","id":17,"method":"command.ui.notify","params":{"level":"info","message":"hi"}}
-{"v":1,"kind":"event","topic":"ui.control","payload":{"tab":3,"id":"run","event":"click","value":""}}
+// 页面 -> 服务
+{"jsonrpc":"2.0","id":"17","method":"object.add_file","params":{"plate":1,"path":"D:\\m\\a.stl"}}
 
-// 宿主 -> 页面
-{"v":1,"kind":"res","id":17,"ok":true,"data":null}
-{"v":1,"kind":"res","id":17,"ok":false,"code":-32011,"message":"not implemented"}
-{"v":1,"kind":"event","topic":"app.plate.changed","source":"","payload":{"index":1,"previous":0}}
-{"v":1,"kind":"event","topic":"service.notice","source":"chaos_service","payload":{"n":1}}
+// 服务 -> 页面：成功
+{"jsonrpc":"2.0","id":"17","result":{"objects":[0],"plates_loaded":1}}
+
+// 服务 -> 页面：失败
+{"jsonrpc":"2.0","id":"17","error":{"code":-32002,"message":"object 7 does not exist"}}
 ```
 
 规则：
 
-1. `v` 必须带。宿主见到比它新的 `v` 直接拒绝并提示升级，不做兼容猜测。
-2. `id` 由页面生成，单调递增，跨通道唯一；宿主只保证"同一个 id 回一次"。
-3. 失败沿用已有的 `RpcResult` 错误码（`-32000` 未就绪、`-32001` 不可用、`-32002` 协议错、`-32006` 超时、`-32011` 未实现、`-32012` 忙、`-32601` 无此方法、`-32602` 参数错），**不新造一套错误语义**。
-4. `event.source` 是插件 id；宿主自己发的事件为空串。页面据此决定"这是主程序说的还是某个插件说的"。
-5. 方法名沿用 `command.*` / `data.*` 两个面，和插件用的是同一张能力清单——**同一件事只有一种说法**，插件能调的东西页面也能调，反之亦然。
+1. `id` 由页面生成，单调递增；服务对同一个 id 只回一次。
+2. 参数错误用 `-32602`，对象/盘不存在用 `-32002`，还没切片用 `-32004`，未实现用 `-32601`。页面按码分支，不解析 message。
+3. 方法名与参数以 [slicer-api.md](slicer-api.md) 为准，那份文档是唯一出处。
 
-## 4. 生命周期
+## 3. 事件流
 
-1. 页面加载完成 → 发 `{"kind":"req","method":"ui.ready"}`。宿主回 `{ok:true,data:{v:1,theme:"dark",locale:"zh_CN",capabilities:[...]}}`。
-2. 宿主在 `ui.ready` 之前不推任何 `event`（页面还没有监听者，推了就是噪音）。
-3. 页面切走（标签页不可见）时发 `ui.hidden`，宿主据此降频推送；`ui.visible` 恢复并补一次全量状态快照。
-4. 宿主关闭：先推 `{"topic":"ui.shutdown"}`，页面有 200ms 保存本地视图状态，然后 WebView 直接销毁。
+`GET /events` 是 SSE。服务按事件名发帧，页面按名字订阅：
 
-## 5. 资源与开发态
+| 事件 | 载荷 | 何时 |
+| --- | --- | --- |
+| `slice_progress` | `{job, phase, percent, layer?}` | 切片进行中，约每秒一条 |
+| `job_done` | `{job, ok, error?}` | 任务结束，成功失败都发 |
+| `arrange.done` | `{plate, objects}` | 排列结束 |
+| `log` | `{level, message}` | 服务端要告诉人的话 |
 
-- 生产：前端产物打成一个资源包放 exe 旁，经自定义 scheme `app://` 提供（WebView2 注册虚拟主机映射、WKWebView 注册 `WKURLSchemeHandler`、WebKitGTK 注册 `register_uri_scheme`）。**不用 `file://`**：ES module、fetch、Worker 在 `file://` 下都有额外限制。
-- 开发态：环境变量 `XYZSLICER_WEBUI_DEV=http://127.0.0.1:5173` 时 WebView 直接指向 Vite dev server，热更新即改即见；此时 `app://` 只提供 blob。
-- 构建：前端产物作为 CMake 的 custom target 生成，缺失时用仓库内已构建产物（`-DORCASLICER_WEBUI_PREBUILT=ON`），保证没网也能编 C++。
+页面重连由浏览器负责；重连后要重新拉一次 `document.state`，因为断线期间的变化不会补发。
 
-## 6. 前端技术栈
+## 4. 身份
 
-Vue 3 + TypeScript + Vite + three.js（`three-mesh-bvh` 用于拾取）。不用 UI 组件库：一整库的视觉风格和体积都不可接受，样式自己写，靠 CSS 变量接主题。
+- 服务启动时生成一个 token，只写进自己的 stdout（`{"ready":true,"port":...,"token":...}`）。
+- 生产下 studio 壳把 token 放进 WebView 的 User-Agent，页面从 `navigator.userAgent` 取，地址栏里看不到它。
+- 开发下（vite dev server 直连）走 `?token=`，页面取到后立刻 `history.replaceState` 抹掉地址栏，并存进 `sessionStorage`。
+- 每个请求都要带 `Authorization: Bearer <token>`；没有就 401，不区分"没带"和"带错"。
 
-three.js 的对象**不进 Vue 响应式系统**：用 `shallowRef` / `markRaw` 持有 renderer、scene、camera、geometry。深层代理会出现在渲染循环的每一帧上，既慢又会破坏 three 内部的矩阵更新逻辑。组件只负责"给一个容器、管好生命周期"，渲染逻辑放在 composable 里。
+## 5. 大块数据
 
-## 7. 尚未定的事
+网格顶点、层路径段、接缝点都走同一个 `/rpc` 的 JSON，但**只发扁平数组**：
 
-- blob 是否要支持 range（预览大文件按需读一半）——等真实 G-code 预览压测后再定。
-- 页面内是否需要多标签页路由（`vue-router`）——现在是宿主管标签页，页面只渲染当前页；如果以后要页面自己管子页，再引。
+- 顶点：`[x,y,z, x,y,z, …]`，索引：`[a,b,c, …]`
+- 层线：每层 `extrusion/support/travel` 三个数组，每段四个数 `x1,y1,x2,y2`，`z` 只在层上出现一次
+- 坐标圆整到 0.001 mm
+
+原因不是省流量，而是前端能直接丢给 `Float32BufferAttribute`。曾经发过 `[[x,y,z],…]` 和 `{x,y,type}`，前端拿到嵌套数组后算包围盒得到 NaN，整屏不出图——扁平是硬要求，不是优化。
+
+一次 `layer.preview` 取整盘 200 层约 3.75 MB / 95 ms，本地回环够用。再大的模型改为分批取层（`from`/`to`），不引新协议。
+
+## 6. 插件路由
+
+pluginhost 与每个插件共用同一套 HTTP，但路径分段：
+
+- `/p/<plugin-id>/...` 归那个插件，服务端强制校验 token 与 id 配对，插件不能建自己 id 之外的路由（越界 403）。
+- studio 壳与切片服务本身只占 `/rpc`、`/events`、`/health`。
+
+细节见 [pluginhost.md](pluginhost.md)。
