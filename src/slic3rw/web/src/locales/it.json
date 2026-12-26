@@ -72,5 +72,13 @@
   "tool.splitobjects": "Dividi in oggetti",
   "tool.splitvolumes": "Dividi in parti",
   "topbar.slice": "Elabora",
-  "topbar.slicing": "Elaborazione"
+  "topbar.slicing": "Elaborazione",
+  "view.back": "Vista posteriore",
+  "view.bottom": "Vista dal basso",
+  "view.front": "Vista frontale",
+  "view.grid": "Linee griglia",
+  "view.iso": "Vista predefinita",
+  "view.left": "Vista da sinistra",
+  "view.right": "Vista da destra",
+  "view.top": "Vista dall'alto"
 }

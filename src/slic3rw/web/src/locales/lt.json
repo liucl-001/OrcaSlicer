@@ -72,5 +72,13 @@
   "tool.splitobjects": "Padalinti į objektus",
   "tool.splitvolumes": "Padalinti į dalis",
   "topbar.slice": "Sluoksniuoti",
-  "topbar.slicing": "Pjaustoma (Sluoksniuojama)"
+  "topbar.slicing": "Pjaustoma (Sluoksniuojama)",
+  "view.back": "Vaizdas iš galo",
+  "view.bottom": "Vaizdas iš apačios",
+  "view.front": "Vaizdas iš priekio",
+  "view.grid": "Tinklelio linijos",
+  "view.iso": "Numatytasis vaizdas",
+  "view.left": "Vaizdas iš kairės",
+  "view.right": "Vaizdas iš dešinės",
+  "view.top": "Vaizdas iš viršaus"
 }

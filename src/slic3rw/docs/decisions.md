@@ -302,4 +302,16 @@ wx）、`pluginhost`（PSL）、`slic3rw_studio`（PSL，含 transport 与 web�
 
 **测试**：`tests/menu.test.ts` 钉住 11 条——四边翻转与窗口比菜单小时不出界；对象菜单的条目与顺序；busy 时全禁用；两个无接口项必须既禁用又带 `needs`；删除项标 `danger` 且独立成组；空白菜单不含破坏性条目。
 
-**已知未解**：画布上、模型附近会固定出现一块亮蓝色三角面（不随模型移动、不属于任何组：bed=2、grid=1、objects=1、layers/toolpath/markers/selection 全空，隐藏床面后仍在）。留作待定位项，与选中/右键无关。
+**定位结论（曾记为"已知未解"）**：画布上模型旁那块亮蓝三角面不是场景内容。把全部组（bed / grid / objects / selection / layers / toolpath / markers）一并 `visible=false` 之后，`renderer.info.render` 读数仍是 `{ calls: 0, triangles: 0, lines: 0, points: 0 }`，屏幕上那块面依旧在，颜色也恒定。既然这一帧 WebGL 一个三角形都没画，它就不是 three 画出来的：属于渲染后端 / 合成层面的残留（本机为 AMD 8945HX 的 Radeon 780M + 内置浏览器的 D3D11 路径），和画布代码无关。用它做验收时不要当回归；要复现或排除，换软件渲染（WARP）或另一台机器看这块是否消失即可。诊断用的临时开关（`?hide=`、`tree`、`render` 字段、对象材质双面）已全部撤掉。
+
+---
+
+## D-022 视图的文案逐字取上游 msgid，快捷键单独拼
+
+**决定**：画布右下角的视图条有七个方向（默认 / 前 / 后 / 左 / 右 / 俯 / 仰）加网格开关，文案表里的英文字符串必须是上游目录里的原样 msgid——`Default View`、`Front View`、`Rear View`、`Left View`、`Right View`、`Top View`、`Bottom View`、`Gridlines`（`MainFrame.cpp:3008`–`3026`、`GLCanvas3D.cpp:11393` 同一批字符串）。快捷键不进文案：tooltip 由 `${文案} (${键})` 拼出来。
+
+**理由**：`gen-locales.mjs` 拿**英文文案本身**当 msgid 去 `localization/i18n/<lang>/*.po` 查译文（见 D-018）。写成 `Top view (5)` 这种带尾巴的句子，在任何一份目录里都查不到，于是 21 种语言全部回落英文——用户的要求是"原来的语言都支持完"，那么文案就必须和上游一字不差。另外 `back` 在上游叫 `Rear`，用 `Back View` 同样查不到，这一处按上游改写。
+
+**代价**：一句话被拆成"文案 + 键"两次拼接，译者无法决定快捷键出现在句首还是句尾；换来的是 21 种语言真的都有译文（`zh-TW` 8/8、`de` 8/8，`npm run locales:check` 可复查）。
+
+**测试**：`tests/view.test.ts` 11 例钉住方向向量、上方向、相机距离与 `1`–`6`/`0` 的按键映射；`tests/i18n.test.ts` 钉住壳文案的键在两种语言里齐全。

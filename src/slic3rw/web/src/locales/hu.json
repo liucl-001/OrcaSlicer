@@ -69,5 +69,13 @@
   "tool.splitobjects": "Felosztás objektumokra",
   "tool.splitvolumes": "Felosztás tárgyakra",
   "topbar.slice": "Szeletelés",
-  "topbar.slicing": "Szeletelés"
+  "topbar.slicing": "Szeletelés",
+  "view.back": "Hátulnézet",
+  "view.bottom": "Alsó nézet",
+  "view.front": "Előlnézet",
+  "view.grid": "Rácsvonalak",
+  "view.iso": "Alapértelmezett nézet",
+  "view.left": "Bal nézet",
+  "view.right": "Jobb nézet",
+  "view.top": "Felülnézet"
 }

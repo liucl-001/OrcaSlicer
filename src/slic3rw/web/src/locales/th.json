@@ -72,5 +72,13 @@
   "tool.splitobjects": "แยกเป็นวัตถุ",
   "tool.splitvolumes": "แยกเป็นส่วนๆ",
   "topbar.slice": "สไลซ์",
-  "topbar.slicing": "กำลังสไลซ์"
+  "topbar.slicing": "กำลังสไลซ์",
+  "view.back": "มุมมองด้านหลัง",
+  "view.bottom": "มุมมองด้านล่าง",
+  "view.front": "มุมมองด้านหน้า",
+  "view.grid": "เส้นกริด",
+  "view.iso": "มุมมองเริ่มต้น",
+  "view.left": "มุมมองด้านซ้าย",
+  "view.right": "มุมมองด้านขวา",
+  "view.top": "มุมมองด้านบน"
 }

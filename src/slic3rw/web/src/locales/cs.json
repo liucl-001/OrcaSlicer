@@ -68,5 +68,13 @@
   "tool.splitobjects": "Rozdělit na objekty",
   "tool.splitvolumes": "Rozdělit na části",
   "topbar.slice": "Slicovat",
-  "topbar.slicing": "Slicování"
+  "topbar.slicing": "Slicování",
+  "view.back": "Zadní pohled",
+  "view.bottom": "Spodní pohled",
+  "view.front": "Přední pohled",
+  "view.grid": "Mřížka",
+  "view.iso": "Výchozí zobrazení",
+  "view.left": "Levý pohled",
+  "view.right": "Pravý pohled",
+  "view.top": "Pohled shora"
 }

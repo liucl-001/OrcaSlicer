@@ -68,5 +68,13 @@
   "tool.splitobjects": "Separar en objectes",
   "tool.splitvolumes": "Separar en peces",
   "topbar.slice": "Laminar",
-  "topbar.slicing": "Laminant"
+  "topbar.slicing": "Laminant",
+  "view.back": "Vista del darrere",
+  "view.bottom": "Vista inferior",
+  "view.front": "Vista frontal",
+  "view.grid": "Línies de la graella",
+  "view.iso": "Vista per omissió",
+  "view.left": "Vista esquerra",
+  "view.right": "Vista dreta",
+  "view.top": "Vista superior"
 }

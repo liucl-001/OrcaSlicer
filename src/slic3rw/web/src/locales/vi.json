@@ -61,5 +61,13 @@
   "tool.more": "Thêm instance",
   "tool.splitobjects": "Tách thành vật thể",
   "tool.splitvolumes": "Tách thành phần",
-  "topbar.slicing": "Đang slice"
+  "topbar.slicing": "Đang slice",
+  "view.back": "Chế độ xem sau",
+  "view.bottom": "Chế độ xem dưới",
+  "view.front": "Chế độ xem trước",
+  "view.grid": "Đường lưới",
+  "view.iso": "Chế độ xem mặc định",
+  "view.left": "Chế độ xem trái",
+  "view.right": "Chế độ xem phải",
+  "view.top": "Chế độ xem trên"
 }

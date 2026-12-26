@@ -72,5 +72,13 @@
   "tool.splitobjects": "オブジェクトに分割",
   "tool.splitvolumes": "パーツに分割",
   "topbar.slice": "スライス",
-  "topbar.slicing": "スライス中"
+  "topbar.slicing": "スライス中",
+  "view.back": "背面",
+  "view.bottom": "底面",
+  "view.front": "正面",
+  "view.grid": "グリッドライン",
+  "view.iso": "デフォルトビュー",
+  "view.left": "左面",
+  "view.right": "右面",
+  "view.top": "トップ"
 }

@@ -57,7 +57,15 @@ const ZH: MessageTable = {
   'tool.layerheight': '可变层高',
   'tool.needs': '{title}（待服务端接口 {method}）',
 
-  // canvas context menu
+  // canvas view bar
+  'view.iso': '默认视图',
+  'view.front': '前视图',
+  'view.back': '后视图',
+  'view.left': '左视图',
+  'view.right': '右视图',
+  'view.top': '俯视图',
+  'view.bottom': '仰视图',
+  'view.grid': '网格线',
   'menu.duplicate': '复制对象',
   'menu.center': '移到盘中心',
   'menu.drop': '落到热床',
@@ -266,7 +274,15 @@ const EN: MessageTable = {
   'tool.layerheight': 'Variable layer height',
   'tool.needs': '{title} (waiting for {method})',
 
-  // canvas context menu
+  // canvas view bar
+  'view.iso': 'Default View',
+  'view.front': 'Front View',
+  'view.back': 'Rear View',
+  'view.left': 'Left View',
+  'view.right': 'Right View',
+  'view.top': 'Top View',
+  'view.bottom': 'Bottom View',
+  'view.grid': 'Gridlines',
   'menu.duplicate': 'Duplicate object',
   'menu.center': 'Centre on plate',
   'menu.drop': 'Drop to bed',
@@ -563,4 +579,8 @@ export function translateText(locale: Locale, text: string): string {
   if (hit === undefined || hit === '' || /%\d*\$?[a-z]|%\d+%/i.test(hit)) return text
   return hit
 }
+
+
+
+
 

@@ -71,5 +71,13 @@
   "tool.splitobjects": "Dividir em objetos",
   "tool.splitvolumes": "Dividir em peças",
   "topbar.slice": "Fatiar",
-  "topbar.slicing": "Fatiando"
+  "topbar.slicing": "Fatiando",
+  "view.back": "Vista Traseira",
+  "view.bottom": "Vista Inferior",
+  "view.front": "Vista Frontal",
+  "view.grid": "Linhas da Grade",
+  "view.iso": "Vista Padrão",
+  "view.left": "Visualização Esquerda",
+  "view.right": "Vista Direita",
+  "view.top": "Vista Superior"
 }

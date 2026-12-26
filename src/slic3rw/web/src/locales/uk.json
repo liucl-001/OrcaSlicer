@@ -72,5 +72,13 @@
   "tool.splitobjects": "Розділити на обʼєкти",
   "tool.splitvolumes": "Розділити на частини",
   "topbar.slice": "Нарізка",
-  "topbar.slicing": "Нарізка"
+  "topbar.slicing": "Нарізка",
+  "view.back": "Вигляд ззаду",
+  "view.bottom": "Вигляд знизу",
+  "view.front": "Вигляд спереду",
+  "view.grid": "Лінії сітки",
+  "view.iso": "Типовий вигляд",
+  "view.left": "Вигляд зліва",
+  "view.right": "Вигляд справа",
+  "view.top": "Вигляд зверху"
 }

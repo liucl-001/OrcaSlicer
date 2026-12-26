@@ -10,7 +10,7 @@
 // The path strip under the top bar stands in for the wx file dialogs. A page cannot open a native file
 // picker for a path on the service's disk, so a path has to be typed until the service grows a browse
 // endpoint. It is marked as a stand-in rather than dressed up as the real thing.
-import { computed, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Notifications from './components/Notifications.vue'
 import ContextMenu from './components/ContextMenu.vue'
 import PlateBar from './components/PlateBar.vue'
@@ -19,6 +19,9 @@ import RightPanel from './components/RightPanel.vue'
 import ToolColumn from './components/ToolColumn.vue'
 import TopBar from './components/TopBar.vue'
 import Viewport from './components/Viewport.vue'
+import ViewBar from './components/ViewBar.vue'
+import { viewForKey } from './lib/view'
+import type { ViewName } from './lib/view'
 import { useWorkbench } from './composables/workbench'
 import { useI18n } from './composables/i18n'
 
@@ -27,7 +30,38 @@ const { t } = useI18n()
 
 const layersShown = computed(() => (wb.previewKind.value === 'layer' ? wb.shownLayers.value : null))
 
-onMounted(() => wb.start())
+// Camera views live in the canvas, but the buttons and the keyboard are outside it, so the canvas is
+// driven through the handle it exposes.
+const canvas = ref<InstanceType<typeof Viewport> | null>(null)
+const grid = ref(true)
+
+function setView(name: ViewName) {
+  canvas.value?.view(name)
+}
+
+/** 1–6 and 0 switch views and G toggles the grid, as the wx canvas does. Keys typed into a field are
+ *  that field's, and a modifier means a shortcut we do not own. */
+function onKey(event: KeyboardEvent) {
+  if (event.altKey || event.ctrlKey || event.metaKey) return
+  const target = event.target as HTMLElement | null
+  if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
+  if (event.key === 'g' || event.key === 'G') {
+    grid.value = !grid.value
+    return
+  }
+  if (event.key === 'f' || event.key === 'F') {
+    canvas.value?.fit()
+    return
+  }
+  const name = viewForKey(event.key)
+  if (name) setView(name)
+}
+
+onMounted(() => {
+  wb.start()
+  window.addEventListener('keydown', onKey)
+})
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </script>
 
 <template>
@@ -48,6 +82,7 @@ onMounted(() => wb.start())
     <div class="middle">
       <div class="canvas">
         <Viewport
+          ref="canvas"
           :bed="wb.bed.value"
           :meshes="wb.meshes.value"
           :layers="layersShown"
@@ -59,10 +94,12 @@ onMounted(() => wb.start())
           :supports="wb.previewKind.value === 'supports' ? wb.supports.value : []"
           :show-travel="wb.showTravel.value"
           :selected="wb.selected.value"
+          :show-grid="grid"
           @select="wb.selectObject"
           @menu="wb.openMenu"
         />
         <ToolColumn :on-arrange="wb.arrange" :on-add-plate="wb.addPlate" :on-load="wb.loadModel" />
+        <ViewBar :grid="grid" @view="setView" @grid="grid = $event" />
         <div class="stage-label">{{ t(`app.stage.${wb.stage.value}`) }}</div>
       </div>
 
@@ -225,3 +262,4 @@ onMounted(() => wb.start())
   font-style: normal;
 }
 </style>
+

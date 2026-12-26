@@ -63,5 +63,13 @@
   "tool.splitobjects": "Opsplitsen in objecten",
   "tool.splitvolumes": "Opsplitsten in delen",
   "topbar.slice": "Slicen",
-  "topbar.slicing": "Slicen"
+  "topbar.slicing": "Slicen",
+  "view.back": "Achteraanzicht",
+  "view.bottom": "Onderaanzicht",
+  "view.front": "Vooraanzicht",
+  "view.grid": "Rasterlijnen",
+  "view.iso": "Standaard weergave",
+  "view.left": "Linker zicht",
+  "view.right": "Rechterzijde bekijken",
+  "view.top": "Bovenaanzicht"
 }

@@ -22,6 +22,8 @@ import {
   toolpathPaths,
 } from '../lib/scene'
 import { roleStyle } from '../lib/roles'
+import { viewCamera } from '../lib/view'
+import type { ViewName } from '../lib/view'
 
 const props = defineProps<{
   bed: BedInfo | null
@@ -40,6 +42,8 @@ const props = defineProps<{
   showTravel: boolean
   /** The object the parameter panel is showing, painted brighter and outlined on the plate. */
   selected: number | null
+  /** The grid can be switched off from the view bar, as it can in the wx canvas. */
+  showGrid: boolean
 }>()
 
 const emit = defineEmits<{
@@ -77,6 +81,7 @@ function publishDiagnostics() {
   const round = (v: number) => Math.round(v * 10) / 10
   host.value.dataset.viewer = JSON.stringify({
     frames,
+
     error: lastError,
     camera: camera ? [round(camera.position.x), round(camera.position.y), round(camera.position.z)] : null,
     target: controls ? [round(controls.target.x), round(controls.target.y), round(controls.target.z)] : null,
@@ -99,6 +104,7 @@ function publishDiagnostics() {
         max: box ? [round(box.max.x), round(box.max.y), round(box.max.z)] : null,
       }
     }),
+
     layers: layerGroup.children.length,
     markers: markerGroup.children.map((child) => {
       const geometry = (child as THREE.Mesh | THREE.Points).geometry as THREE.BufferGeometry
@@ -329,6 +335,44 @@ function fit() {
   controls.update()
 }
 
+/** The box the views frame: the selected object when there is one, the plate otherwise. */
+function framedBox(): BBox {
+  const picked =
+    props.selected === null
+      ? undefined
+      : objectGroup.children.find((child) => child.name === `object-${props.selected}`)
+  if (picked) {
+    const box = new THREE.Box3().setFromObject(picked)
+    return {
+      min: [box.min.x, box.min.y, box.min.z],
+      max: [box.max.x, box.max.y, box.max.z],
+    }
+  }
+  return {
+    min: [0, 0, 0],
+    max: [
+      props.bed?.shape.reduce((m, p) => Math.max(m, p[0]), 0) ?? 200,
+      props.bed?.shape.reduce((m, p) => Math.max(m, p[1]), 0) ?? 200,
+      0,
+    ],
+  }
+}
+
+/** Jump to a named view — the six axis directions and the three-quarter one — of whatever is framed.
+ *  Same distance as orbiting would use, so switching views never changes how big the part looks. */
+function view(name: ViewName) {
+  if (!camera || !controls) return
+  const pose = viewCamera(name, framedBox(), camera.fov, camera.aspect)
+  camera.up.set(pose.up[0], pose.up[1], pose.up[2])
+  camera.position.set(pose.position[0], pose.position[1], pose.position[2])
+  const distance = camera.position.distanceTo(new THREE.Vector3(...pose.target))
+  camera.near = Math.max(distance / 100, 0.2)
+  camera.far = distance * 8
+  camera.updateProjectionMatrix()
+  controls.target.set(pose.target[0], pose.target[1], pose.target[2])
+  controls.update()
+}
+
 function resize() {  if (!renderer || !camera || !host.value) return
   const width = host.value.clientWidth
   const height = host.value.clientHeight
@@ -424,8 +468,10 @@ watch(
   ([seam, overhang, supports, meshes]) => buildMarkers(seam, overhang, supports, meshes),
 )
 watch(() => props.selected, paintSelection)
+watch(() => props.showGrid, (on) => { gridGroup.visible = on }, { immediate: true })
 
-defineExpose({ fit })
+// The view buttons and the keyboard both drive the camera from outside.
+defineExpose({ fit, view })
 </script>
 
 <template>
@@ -445,6 +491,13 @@ defineExpose({ fit })
   height: 100% !important;
 }
 </style>
+
+
+
+
+
+
+
 
 
 

@@ -66,5 +66,13 @@
   "tool.splitobjects": "Podziel na obiekty",
   "tool.splitvolumes": "Podziel na części",
   "topbar.slice": "Tnij",
-  "topbar.slicing": "Cięcie"
+  "topbar.slicing": "Cięcie",
+  "view.back": "Widok z tyłu",
+  "view.bottom": "Widok z dołu",
+  "view.front": "Widok z przodu",
+  "view.grid": "Linie siatki",
+  "view.iso": "Domyślny widok",
+  "view.left": "Widok z lewej",
+  "view.right": "Widok z prawej",
+  "view.top": "Widok z góry"
 }

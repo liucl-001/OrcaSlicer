@@ -67,5 +67,13 @@
   "tool.splitobjects": "Diviser en objets individuels",
   "tool.splitvolumes": "Scinder en pièces",
   "topbar.slice": "Découper",
-  "topbar.slicing": "Découpe"
+  "topbar.slicing": "Découpe",
+  "view.back": "Vue Arrière",
+  "view.bottom": "Vue du Dessous",
+  "view.front": "Vue Avant",
+  "view.grid": "Quadrillage",
+  "view.iso": "Vue par défaut",
+  "view.left": "Vue Gauche",
+  "view.right": "Vue Droite",
+  "view.top": "Vue du Dessus"
 }

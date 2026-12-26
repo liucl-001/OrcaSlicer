@@ -70,5 +70,13 @@
   "tool.splitobjects": "拆分為物件",
   "tool.splitvolumes": "拆分為零件",
   "topbar.slice": "切片",
-  "topbar.slicing": "正在切片中"
+  "topbar.slicing": "正在切片中",
+  "view.back": "後視圖",
+  "view.bottom": "下視圖",
+  "view.front": "前視圖",
+  "view.grid": "網格線",
+  "view.iso": "預設視圖",
+  "view.left": "左視圖",
+  "view.right": "右視圖",
+  "view.top": "上視圖"
 }

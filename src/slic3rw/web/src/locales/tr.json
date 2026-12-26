@@ -69,5 +69,13 @@
   "tool.splitobjects": "Nesnelere böl",
   "tool.splitvolumes": "Parçalara bölme",
   "topbar.slice": "Dilimle",
-  "topbar.slicing": "Dilimleme"
+  "topbar.slicing": "Dilimleme",
+  "view.back": "Arkadan Görünüm",
+  "view.bottom": "Alttan görünüm",
+  "view.front": "Önden görünüm",
+  "view.grid": "Kılavuz çizgileri",
+  "view.iso": "Varsayılan görünüm",
+  "view.left": "Soldan Görünüm",
+  "view.right": "Sağdan Görünüm",
+  "view.top": "Üstten görünüm"
 }

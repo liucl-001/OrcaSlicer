@@ -72,5 +72,13 @@
   "tool.splitobjects": "Objektuetan zatitu",
   "tool.splitvolumes": "Piezetan zatitu",
   "topbar.slice": "Xerratu",
-  "topbar.slicing": "Xerratzen"
+  "topbar.slicing": "Xerratzen",
+  "view.back": "Atzeko bista",
+  "view.bottom": "Beheko bista",
+  "view.front": "Aurreko bista",
+  "view.grid": "Sareta-lerroak",
+  "view.iso": "Lehenetsitako bista",
+  "view.left": "Ezkerreko bista",
+  "view.right": "Eskuineko bista",
+  "view.top": "Goiko bista"
 }

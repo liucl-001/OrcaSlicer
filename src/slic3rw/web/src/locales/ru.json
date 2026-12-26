@@ -72,5 +72,13 @@
   "tool.splitobjects": "Разделить на модели",
   "tool.splitvolumes": "Разделить на части",
   "topbar.slice": "Нарезать",
-  "topbar.slicing": "Нарезка"
+  "topbar.slicing": "Нарезка",
+  "view.back": "Вид сзади",
+  "view.bottom": "Вид снизу",
+  "view.front": "Вид спереди",
+  "view.grid": "Разметка",
+  "view.iso": "Вид по умолчанию",
+  "view.left": "Вид слева",
+  "view.right": "Вид справа",
+  "view.top": "Вид сверху"
 }

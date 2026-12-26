@@ -67,5 +67,13 @@
   "tool.splitobjects": "In Objekte trennen",
   "tool.splitvolumes": "In Teile trennen",
   "topbar.slice": "Slicen",
-  "topbar.slicing": "Slicen"
+  "topbar.slicing": "Slicen",
+  "view.back": "Ansicht von hinten",
+  "view.bottom": "Ansicht von unten",
+  "view.front": "Frontalansicht",
+  "view.grid": "Rasterlinien",
+  "view.iso": "Standardansicht",
+  "view.left": "Ansicht von links",
+  "view.right": "Ansicht von rechts",
+  "view.top": "Ansicht von oben"
 }

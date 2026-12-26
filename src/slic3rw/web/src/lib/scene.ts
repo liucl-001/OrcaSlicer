@@ -172,9 +172,21 @@ export function unionBox(boxes: BBox[]): BBox | null {
   return { min, max }
 }
 
-/** Camera placement that frames `box`. The distance comes from the box's bounding sphere and the
- *  camera's own frustum, so a tall part and a wide plate both end up fully visible instead of one
- *  of them being cropped. +Z is up. */
+/** How far the camera has to sit from `box` to hold all of it. Taken from the bounding sphere and the
+ *  camera's own frustum, so a tall part and a wide plate both end up fully visible instead of one of
+ *  them being cropped. Shared with the fixed views in `view.ts`, which need the same number. */
+export function frameDistance(box: BBox, fovDeg = 45, aspect = 1): number {
+  const radius =
+    Math.max(
+      0.5 * Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]),
+      10,
+    )
+  const vertical = (fovDeg * Math.PI) / 180
+  const horizontal = 2 * Math.atan(Math.tan(vertical / 2) * Math.max(aspect, 0.1))
+  return (radius / Math.sin(Math.min(vertical, horizontal) / 2)) * 1.15
+}
+
+/** Camera placement that frames `box`. +Z is up. */
 export function frameBox(
   box: BBox,
   fovDeg = 45,
@@ -190,9 +202,7 @@ export function frameBox(
       0.5 * Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]),
       10,
     )
-  const vertical = (fovDeg * Math.PI) / 180
-  const horizontal = 2 * Math.atan(Math.tan(vertical / 2) * Math.max(aspect, 0.1))
-  const distance = (radius / Math.sin(Math.min(vertical, horizontal) / 2)) * 1.15
+  const distance = frameDistance(box, fovDeg, aspect)
   // A three-quarter view from the front-right, the angle every slicer opens on.
   const direction = new THREE.Vector3(0.62, -0.86, 0.62).normalize()
   return {
