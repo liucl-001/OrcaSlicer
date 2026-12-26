@@ -4,7 +4,11 @@
   "version": "0.0.1",
   "type": "module",
   "scripts": {
+    "locales": "node tools/gen-locales.mjs",
+    "locales:check": "node tools/gen-locales.mjs --check",
+    "predev": "npm run locales",
     "dev": "vite",
+    "prebuild": "npm run locales",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",

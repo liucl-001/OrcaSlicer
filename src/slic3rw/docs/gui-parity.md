@@ -99,4 +99,4 @@
 | G-code 内嵌预览图 | 半 | `gcode.thumbnail` 能解析并显示；服务自己切出的 G-code 不带图，原因见 decisions.md D-016 |
 | 层页逐层参数 | 缺 | 等 `layer.edit`；工具条「层高」保持禁用 |
 
-| 界面语言（Preferences ▸ Language） | 有 | `web/src/lib/i18n.ts` + 顶栏语言下拉（`data-control="locale"`）；设置名随 libslic3r 的语言 |
+| 界面语言（Preferences ▸ Language） | 有 | `web/src/lib/i18n.ts` + `web/src/locales/`（21 语言，由 `web/tools/gen-locales.mjs` 从上游 `.po` 生成）+ 顶栏语言下拉（`data-control="locale"`）；设置树的选项名/说明/分类由同一份 `.po` 字典翻译，见 D-018 |

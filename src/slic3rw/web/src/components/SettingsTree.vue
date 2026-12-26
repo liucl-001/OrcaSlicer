@@ -13,7 +13,13 @@ import type { PresetOption, PresetSchema, SettingsKind } from '../lib/slicer'
 import { fieldKind, filterOptions, formatValue, groupOptions, parseValue } from '../lib/settings'
 import { useI18n } from '../composables/i18n'
 
-const { t } = useI18n()
+const { locale, t, td, ensureDictionary } = useI18n()
+
+// Option labels, tooltips and category names are English msgids sent by the service; the dictionary
+// for the current language turns them into the words the wx tabs use. It is a separate chunk because
+// it is much larger than the frame text, so it is fetched when a settings page is open — and fetched
+// again whenever the language changes, since each language has its own.
+watch(locale, (id) => void ensureDictionary(id), { immediate: true })
 
 const props = defineProps<{
   schema: PresetSchema | null
@@ -38,9 +44,18 @@ const kinds: { id: SettingsKind; key: string }[] = [
 const edited = ref<Record<string, string>>({})
 const open = ref<Record<string, boolean>>({})
 
-const groups = computed(() =>
-  groupOptions(filterOptions(props.schema?.options ?? [], props.query), t('settings.other')),
-)
+/** The rows as the page shows them: service text translated, then searched, then grouped. */
+const groups = computed(() => {
+  const rows = (props.schema?.options ?? []).map((option) => ({
+    ...option,
+    label: td(option.label),
+    tooltip: td(option.tooltip),
+    category: td(option.category),
+    sidetext: option.sidetext ? td(option.sidetext) : option.sidetext,
+    enum_labels: option.enum_labels?.map((label) => td(label)),
+  }))
+  return groupOptions(filterOptions(rows, props.query), t('settings.other'))
+})
 
 // A local edit belongs to the page it was typed on, so switching kind starts from the config again
 // rather than carrying another preset's strings into these rows.
@@ -151,7 +166,9 @@ function toggleCategory(category: string) {
               :disabled="option.readonly"
               @change="edit(option, ($event.target as HTMLSelectElement).value)"
             >
-              <option v-for="value in option.enum_values" :key="value" :value="value">{{ value }}</option>
+              <option v-for="(value, index) in option.enum_values" :key="value" :value="value">
+                {{ option.enum_labels?.[index] ?? value }}
+              </option>
             </select>
           </template>
           <template v-else-if="fieldKind(option) === 'unsupported'">

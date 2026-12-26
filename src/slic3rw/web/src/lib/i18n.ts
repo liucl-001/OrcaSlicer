@@ -7,15 +7,23 @@
 // the thing is rather than by where it sits, so a second layout can reuse a message without
 // duplicating it.
 //
-// The settings rows are not here: their labels come from ConfigOptionDef in PrintConfig.cpp and are
-// translated by libslic3r, which is the same source the wx tabs read. Translating them a second time
-// in the page would be a second, drifting answer to the same question.
+// The other 21 languages do not get a hand-written table: web/tools/gen-locales.mjs seeds them from
+// localization/i18n/<lang>/OrcaSlicer_<lang>.po, the catalogs the wx GUI is translated from, matching
+// each English message against the msgids that already exist there. A message upstream has no wording
+// for stays English — the shell's own sentences are nobody else's to translate yet.
+//
+// The settings rows are the second half of the story: their labels, tooltips and category names arrive
+// from the service in English, as msgids of those same catalogs, so `translateText` looks them up in the
+// per-language dictionary instead of round-tripping to a service that has no language of its own.
 
-export type Locale = 'zh-CN' | 'en-US'
+import { GENERATED_LOCALES, LABEL_LOADERS, LOCALE_LOADERS } from '../locales/catalog'
+
+export type Locale = string
 
 export const LOCALES: { id: Locale; label: string }[] = [
   { id: 'zh-CN', label: '中文' },
   { id: 'en-US', label: 'English' },
+  ...GENERATED_LOCALES,
 ]
 
 export type MessageTable = Record<string, string>
@@ -222,7 +230,7 @@ const EN: MessageTable = {
   'common.cancel': 'Cancel',
 
   'topbar.slice': 'Slice',
-  'topbar.slicing': 'Slicing…',
+  'topbar.slicing': 'Slicing',
   'topbar.undo': 'Undo (waiting for history.undo)',
   'topbar.redo': 'Redo (waiting for history.redo)',
 
@@ -265,8 +273,8 @@ const EN: MessageTable = {
   'section.transform': 'Transform',
   'section.transform.hint': '(a canvas gizmo in the original; numbers here)',
   'action.move': 'Move',
-  'action.rotate': 'Rotate °',
-  'action.scale': 'Scale ×',
+  'action.rotate': 'Rotate',
+  'action.scale': 'Scale',
   'action.duplicate': 'Duplicate',
   'section.plates': 'Plates',
   'section.missing': 'Missing interfaces',
@@ -394,28 +402,82 @@ const EN: MessageTable = {
 
 const TABLES: Record<Locale, MessageTable> = { 'zh-CN': ZH, 'en-US': EN }
 
-/** Every locale's table, for tests and for the language switch to prove the two agree. */
-export function messages(locale: Locale): MessageTable {
-  return TABLES[locale]
+/** Messages loaded so far. Every locale the shell can show has at most one entry here once its chunk
+ *  has been fetched; `translate` reads this map, so a component re-renders when a language arrives. */
+const loaded: Record<string, MessageTable> = { 'zh-CN': ZH, 'en-US': EN }
+
+/** English text the service sends -> translation, per loaded locale. Separate from the message tables
+ *  because these are somebody else's msgids: an option label, a tooltip, a category name. */
+const dictionaries: Record<string, Record<string, string>> = {}
+
+export type CatalogState = { loaded: Record<string, MessageTable>; dictionaries: Record<string, Record<string, string>> }
+
+/** The live caches, for the composable to wrap in a ref so a late-arriving chunk re-renders. */
+export function catalogState(): CatalogState {
+  return { loaded, dictionaries }
 }
 
+/** The languages this studio offers, authored two first. */
 export function locales(): Locale[] {
   return LOCALES.map((item) => item.id)
 }
 
-/** Keys are the contract between the two tables: a key present in one and missing in the other is a
- *  half-translated UI, and this is how a test catches it. */
+/** Fetches a language's frame messages. The settings dictionary is a separate, much larger file and is
+ *  only fetched by `loadDictionary`, when a page that shows service text actually opens. */
+export async function loadLocale(locale: Locale): Promise<void> {
+  if (loaded[locale]) return
+  const loader = LOCALE_LOADERS[locale]
+  if (!loader) return
+  const messages = await loader()
+  loaded[locale] = messages.default
+}
+
+/** Loads only the settings dictionary, for pages that need translated option text. */
+export async function loadDictionary(locale: Locale): Promise<void> {
+  if (dictionaries[locale]) return
+  const loader = LABEL_LOADERS[locale]
+  if (!loader) return
+  const labels = await loader()
+  dictionaries[locale] = labels.default
+}
+
+/** Every locale's table, for tests and for the language switch to prove they agree. A locale whose
+ *  chunk has not been fetched reports an empty table rather than throwing. */
+export function messages(locale: Locale): MessageTable {
+  return loaded[locale] ?? {}
+}
+
+/** The table a message is authored in. */
+export function authoredMessages(locale: Locale): MessageTable {
+  return TABLES[locale] ?? {}
+}
+
+export function dictionary(locale: Locale): Record<string, string> {
+  return dictionaries[locale] ?? {}
+}
+
+/** Keys are the contract between the two authored tables: a key present in one and missing in the other
+ *  is a half-translated UI, and this is how a test catches it. */
 export function messageKeys(): string[] {
   return Object.keys(ZH).sort()
 }
 
-/** The first supported language among the browser's preferences, falling back to English. Chinese is
- *  matched by prefix so zh, zh-CN, zh-Hans and zh-TW all land on the one Chinese table we have. */
+/** The first language among the browser's preferences that this build can show, else the fallback.
+ *  Region matters only where the catalogs differ: Traditional Chinese and Brazilian Portuguese have
+ *  their own chunks, every other Chinese tag is Simplified, every other Portuguese tag is Brazilian. */
 export function detectLocale(preferred: readonly string[], fallback: Locale = 'en-US'): Locale {
+  const known = new Set(locales())
   for (const tag of preferred) {
     const lower = tag.toLowerCase()
-    if (lower.startsWith('zh')) return 'zh-CN'
-    if (lower.startsWith('en')) return 'en-US'
+    const region = lower.replace('_', '-')
+    if (region.startsWith('zh')) {
+      return /-(tw|hk|mo|hant)\b/.test(region) ? 'zh-TW' : 'zh-CN'
+    }
+    if (region.startsWith('pt')) return 'pt-BR'
+    if (known.has(region)) return region
+    const base = region.split('-')[0]
+    if (known.has(base)) return base
+    if (base === 'en') return 'en-US'
   }
   return fallback
 }
@@ -428,9 +490,9 @@ export function formatMessage(template: string, params: Record<string, string | 
   )
 }
 
-/** Looks the key up in the requested locale, then in Chinese, then reports the key itself — a
- *  missing message is a visible key, never an empty label. Translations may reference other keys via
- *  `@key`, which keeps shared words (Cancel, Remove) written once. */
+/** Looks the key up in the requested locale, then in English, then in Chinese, then reports the key
+ *  itself — a missing message is a visible key, never an empty label. Translations may reference other
+ *  keys via `@key`, which keeps shared words (Cancel, Remove) written once. */
 export function translate(
   locale: Locale,
   key: string,
@@ -441,9 +503,21 @@ export function translate(
 }
 
 function resolve(locale: Locale, key: string, depth: number): string {
-  const table = TABLES[locale] ?? ZH
-  const raw = table[key] ?? ZH[key]
+  const raw = loaded[locale]?.[key] ?? EN[key] ?? ZH[key]
   if (raw === undefined) return key
   if (depth < 4 && raw.startsWith('@')) return resolve(locale, raw.slice(1), depth + 1)
   return raw
+}
+
+/** Translates text the *service* sent — an option label, a tooltip, a category name. Those arrive as
+ *  English msgids of the upstream catalogs, so the dictionary answers them. A value that still carries
+ *  positional markers (`%1%`, `%s`) is dropped: the service's text has no such arguments, so the entry
+ *  is a different sentence and substituting it would produce a broken one. A lone `%` is fine — some
+ *  tooltips talk about percentages. Text the dictionary does not know comes back unchanged. */
+export function translateText(locale: Locale, text: string): string {
+  if (!text) return text
+  if (locale === 'en-US') return text
+  const hit = dictionaries[locale]?.[text]
+  if (hit === undefined || hit === '' || /%\d*\$?[a-z]|%\d+%/i.test(hit)) return text
+  return hit
 }

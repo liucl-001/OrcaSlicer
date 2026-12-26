@@ -11,6 +11,7 @@
 import type { PresetItem, PresetLists } from '../lib/slicer'
 import type { Stage } from '../composables/workbench'
 import { LOCALES } from '../lib/i18n'
+import type { Locale } from '../lib/i18n'
 import { useI18n } from '../composables/i18n'
 
 const { locale, t, setLocale } = useI18n()
@@ -101,7 +102,7 @@ function names(items: PresetItem[] | undefined): PresetItem[] {
         :value="locale"
         :title="t('app.language')"
         data-control="locale"
-        @change="setLocale(($event.target as HTMLSelectElement).value as 'zh-CN' | 'en-US')"
+        @change="setLocale(($event.target as HTMLSelectElement).value as Locale)"
       >
         <option v-for="item in LOCALES" :key="item.id" :value="item.id">{{ item.label }}</option>
       </select>

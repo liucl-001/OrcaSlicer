@@ -268,6 +268,8 @@ export interface PresetOption {
   max: number
   default?: string
   enum_values?: string[]
+  /** The words for those values, same order. English msgids, like the label and tooltip. */
+  enum_labels?: string[]
 }
 
 export interface PresetSchema {

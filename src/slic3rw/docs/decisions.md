@@ -247,3 +247,20 @@ wx）、`pluginhost`（PSL）、`slic3rw_studio`（PSL，含 transport 与 web�
 **影响**：`tests/i18n.test.ts` 保证两张表键集合与占位符完全一致、没有空串，缺键时界面显示键名而不是空标签——半翻译的页面进不了主干。日志行存的是生成时那句文本，切换语言不会追改历史行（等同控制台行为），新行按当前语言写。
 
 **未做**：`preset.schema` 的 label/tooltip 跟随服务进程的语言（libslic3r 的 gettext 域），壳切换语言时它们不变；要一起变，服务得接受一个语言参数并在切预设后重载翻译。
+
+---
+
+## D-018 界面支持上游全部语言，译文由 `.po` 生成而不是手写
+
+**决定**：语言列表就是上游 `localization/i18n/` 下那 23 份目录（`ca cs de en es eu fr hu it ja ko lt nl pl pt_BR ru sv th tr uk vi zh_CN zh_TW`），壳不另立语言集。译文分两层，都由 `web/tools/gen-locales.mjs` 从 `.po` 生成到 `web/src/locales/`：
+
+1. `src/locales/<id>.json` —— 帧文案（页签、按钮、提示、图例、日志）。键是 `i18n.ts` 里 EN 表那句英文，值取自同 msgid 的 `msgstr`。上游 `.po` 只认得壳里 167 条中的 61–72 条，剩下的壳自己造的句子回落英文。
+2. `src/locales/labels.<id>.json` —— 全量 msgid→msgstr 字典，只用来翻译**服务端发来的**英文（`preset.schema` 的 label / tooltip / category / `enum_labels`）。上游没给服务进程装 `translate_fn`，所以这些文字永远是英文；壳切换语言时由这份字典转。
+
+**理由**：设置树有 394 个选项、几千个 msgid，手写等于把上游的翻译重做一遍，改一处漂一处。上游 `.po` 本来就是 wx 界面在用的同一份，抄过来才叫"跟原版一致"。字典必须单独一个 chunk：德语 1.2 MB（gzip 380 KB），只在真的打开设置页时拉，切语言时按新语言重拉（`SettingsTree.vue` 里 `watch(locale, ensureDictionary)`），不打开设置页的会话一分钱不付。
+
+**边界**：字典命中但译文里带位置标记（`%1%`、`%s`）的条目一律弃用——服务端发来的文字没有实参，那是另一句话；单个 `%` 照常放行，因为有的 tooltip 本身在讲百分比（"If expressed as a %…"）。回落顺序 `当前语言 → en-US → zh-CN → 键名`。
+
+**代价（已知且接受）**：95 条壳自己的句子（日志行、`引号里的等待提示`、缺接口说明）在非中文界面显示英文。这些句子在上游没有对应，手写 21 种语言的译文没人能复核，宁可显示英文也不显示机器翻译的病句。实测：帧文案每语言 61–72 条，设置树在 `de` 下 `Layer height → Schichthöhe`、`ja` 下 `積層ピッチ`、`zh-CN` 下 `层高`，与 wx 页签用词一致。
+
+**未做**：服务进程不跟随壳的语言；G-code 注释、服务侧报错仍是英文。

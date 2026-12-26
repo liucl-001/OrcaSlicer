@@ -108,8 +108,16 @@ which is what stops a half-translated page from shipping. A key missing at runti
 itself, never as an empty label, so a gap is visible instead of silent.
 
 Option labels, tooltips and category names inside the settings tree are **not** in these tables: they
-come from `ConfigOptionDef` in `print_config.cpp` and are translated by libslic3r, the same source the
-wx tabs read. Translating them again here would be a second answer that drifts from the first.
+come from `ConfigOptionDef` in `print_config.cpp` and reach the shell as English msgids, because the
+slicer service has no `translate_fn` installed. The shell turns them into the current language with the
+dictionary `web/src/locales/labels.<id>.json`, looked up through `td()` — same msgids, same upstream
+catalog, so the wording matches the wx tabs.
+
+The generated catalogs under `web/src/locales/` (21 languages, both layers) come from
+`localization/i18n/**/*.po` — never edit them by hand and never write translations yourself. Run
+`npm run locales` after touching a table in `i18n.ts`; `predev`/`prebuild` already do. `npm run
+locales:check` fails when the checked-in catalogs are stale. A message no catalog knows falls back to
+English, so an English line in a translated page means the sentence is the shell's own, not upstream's.
 
 ## 8. Build and test
 
