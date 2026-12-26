@@ -118,3 +118,16 @@ See `.claude/skills/orca-translations/references/source-audit.md` for the full c
 - `scripts/run_gettext.bat --full` (Windows) regenerates the template, merges every catalog and compiles the `.mo` files. It must exit 0.
 - Or check a single catalog with `msgfmt --check-format --check-header -o <out>.mo localization/i18n/<lang>/OrcaSlicer_<lang>.po`. Without `--check-header`, msgfmt skips the placeholder check in plural forms.
 - Fuzzy entries are not shown to users. If you correct one, clear its `fuzzy` flag, otherwise the fix never ships.
+
+## `src/slic3rw` — the web/shell rewrite
+
+`src/slic3rw` is my own code under Mulan PSL v2, kept in this repo but outside the AGPL work. It has
+its own rules; read [src/slic3rw/AGENTS.md](src/slic3rw/AGENTS.md) before touching anything there, and
+[src/slic3rw/docs/decisions.md](src/slic3rw/docs/decisions.md) before re-opening a settled question.
+
+The three that matter from the outside:
+
+- Nothing in `src/slic3rw` may include or link libslic3r or wx; it talks to the slicer over HTTP.
+- No external product names anywhere in this repository — see D-012.
+- New capability goes in its own directory under `src/slic3rw`, built as its own target; upstream keeps
+  the fewest possible call sites.

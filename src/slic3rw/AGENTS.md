@@ -1,0 +1,113 @@
+# AGENTS.md — `src/slic3rw`
+
+This directory is my own code: the shell, the transport, the workbench and `pluginhost`. Everything
+outside it is the upstream fork. The rules here are not style preferences; each one is load-bearing for
+either the licence split or the product split, and breaking one silently voids the whole arrangement.
+
+Read `docs/architecture.md` before changing anything structural, and `docs/decisions.md` before
+re-opening a settled question.
+
+---
+
+## 1. The licence boundary (hard)
+
+- Code here is **Mulan PSL v2**. Code outside is **AGPL-3.0**.
+- Nothing here may `#include` a libslic3r header, link libslic3r, link wx, or share an address space
+  with either. The only channels to the slicer are **HTTP and whole files** (3MF / STL / G-code).
+- "Just link it for this one path" — computing a bounding box, loading a mesh, reading a preset — is
+  the exact shortcut this split exists to prevent. Don't ask, don't do it.
+- The slicer must stay buildable as the stock fork plus its HTTP surface; never make it depend on
+  anything in this directory.
+- `src/transport/CMakeLists.txt` carries the machine-checkable statement of this rule. Keep it.
+
+Check before you commit:
+
+```powershell
+Select-String -Path src\slic3rw\**\*.{hpp,cpp,ts,vue} -Pattern 'libslic3r|/slic3r/|wx/' -SimpleMatch
+```
+
+## 2. Naming discipline (hard)
+
+- No external product names in this repository — not in code, comments, docs, commit messages, test
+  data or branch names. My other commercial product is referred to as **"the design tool"**.
+- This includes the docs. If you find a name you think is harmless because it is "just a comment",
+  it is not harmless.
+
+## 3. Where things live (hard)
+
+- Everything of mine goes under `src/slic3rw/`: `src/transport/`, `web/`, `docs/`, later
+  `src/slicer/`, `src/studio/`, `src/pluginhost/`.
+- Do not create a second program root, a sibling repo for the same code, or a top-level directory.
+- New features get their own directory and build as their own target; the upstream tree gets the
+  fewest possible call sites.
+
+## 4. Contracts before code
+
+- Behaviour lives in `docs/` first: `architecture.md` (shape), `repo-split.md` (what goes where),
+  `slicer-api.md` (the slicer's methods), `transport.md` (tokens, envelope, routes),
+  `pluginhost.md` (lifecycle), `roadmap.md` (order), `acceptance.md` (how it is proven).
+- A change that alters behaviour changes the matching document in the same commit. A doc that no
+  longer matches the code is a bug.
+- Settled questions go into `decisions.md` with the reason and the rejected options — not into a
+  comment nobody reads.
+
+## 5. One implementation of every number
+
+- Supports, overhang, seams, per-layer toolpaths, estimates and G-code all come from the **slicer**.
+  The shell renders what it is given and never recomputes.
+- Face-level painting travels as **face indices against the object the slicer already holds**. Never
+  re-import a mesh to apply paint; re-importing renumbers faces and drops it silently.
+- Do not add a geometry kernel. Boolean/CSG/STEP already exist in `src/libslic3r/CAD` (OCCT) and are
+  reached through the slicer.
+
+## 6. Do not build the design tool
+
+Parametric standard parts, the spec library, "make this bracket 4 mm thicker" CSG and LLM modelling
+belong to a separate product with its own licence and customers. Crossing a file (3MF/STL in, G-code
+out) is the whole integration. See `docs/decisions.md` D-006.
+
+## 7. Process shape
+
+- One loopback port per process: the shell owns the only port the UI sees; the slicer and
+  `pluginhost` each own one of their own. No shared memory, no native bridge, no stdio.
+- Route ownership is enforced **by the server**: a plugin may only own `/p/<its id>/`, and its token
+  resolves to exactly one owner or the request is refused.
+- Plugins are not one process each: one `pluginhost` hosts them all, dispatches by path, hands each
+  its own token, and exits when the shell stops pinging it.
+- No Electron. No React. Vue 3 + Three.js on the web side.
+
+## 8. Build and test
+
+`cmake`, `ctest` and `git` are **not on `PATH`** in this environment; call them by full path
+(`D:\Program Files\CMake\bin\cmake.exe`, `C:\Program Files\Git\cmd\git.exe`).
+
+Transport alone, without configuring the slicer:
+
+```powershell
+cmake -S src/slic3rw/src/transport -B F:\slic3rw-build `
+      -G Ninja -DCMAKE_BUILD_TYPE=Release `
+      -DCMAKE_MAKE_PROGRAM=F:/src/vcpkg/downloads/tools/ninja-1.13.2-windows/ninja.exe `
+      -DCMAKE_TOOLCHAIN_FILE=F:/src/vcpkg/scripts/buildsystems/vcpkg.cmake `
+      -DVCPKG_INSTALLED_DIR=F:/vcpkg-orca -DVCPKG_TARGET_TRIPLET=x64-windows
+cmake --build F:\slic3rw-build
+ctest --test-dir F:\slic3rw-build --output-on-failure
+```
+
+- Changing the source directory means deleting `F:\slic3rw-build` first — `CMakeCache.txt` pins it.
+- Frontend: `npm --prefix src/slic3rw/web run build`, output `web/dist`.
+- `panel_demo <port> web/dist` serves the bundle without the shell, which is how the static route is
+  exercised.
+
+## 9. Working agreements
+
+- **Small steps, committed.** One runnable step, one commit. Do not accumulate a large dirty tree.
+- Commit through a message file: `git commit -F <file>`. Multi-line Chinese in `-m` gets parsed as a
+  path spec on this machine and the commit fails.
+- Branch only with explicit approval for that occasion. Default: work on the current integration
+  branch.
+- Tests and demos may only start and stop **instances you launched yourself**. Never touch a program
+  the user has open.
+- Prove a stage with `docs/acceptance.md` before claiming it works; store the evidence under
+  `docs/evidence/<stage>/`.
+- Long builds and test runs: ring the bell when done (`[console]::beep(880,300)`), the user is often
+  away from the desk.
