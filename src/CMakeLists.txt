@@ -133,6 +133,9 @@ if (SLIC3R_GUI)
     # Out-of-process plugin host adapter (src/plugin_host). The core lives in the open-plugins SDK;
     # this target is only the application side of the bridge.
     add_subdirectory(plugin_host)
+    # The slicing service (src/slic3rw/slicer): the one program of mine that
+    # links libslic3r and wx, because it slices through the GUI's own path.
+    add_subdirectory(slic3rw/slicer)
     if (TARGET orca_stubgen)
         target_link_libraries(orca_stubgen PRIVATE slicer_rpc plugin_host)
     endif ()

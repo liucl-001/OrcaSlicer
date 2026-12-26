@@ -35,11 +35,18 @@ Select-String -Path src\slic3rw\**\*.{hpp,cpp,ts,vue} -Pattern 'libslic3r|/slic3
 
 ## 3. Where things live (hard)
 
-- Everything of mine goes under `src/slic3rw/`: `src/transport/`, `web/`, `docs/`, later
-  `src/slicer/`, `src/studio/`, `src/pluginhost/`.
+- Everything of mine goes under `src/slic3rw/`: `src/transport/`, `src/slicer/`, `web/`, `docs/`,
+  later `src/studio/`, `src/pluginhost/`.
 - Do not create a second program root, a sibling repo for the same code, or a top-level directory.
 - New features get their own directory and build as their own target; the upstream tree gets the
   fewest possible call sites.
+
+## 3b. Language standard
+
+- Code here builds as **C++20** (`cxx_std_20`, extensions off) and uses it: designated initialisers,
+  `std::span`, concepts where they earn their place, `<=>`. Upstream stays C++17 — its idioms do not
+  apply here, and "that is how the surrounding code does it" is not a reason to write C++17.
+- Mixing standards across the static libraries is safe (same compiler, same ABI).
 
 ## 4. Contracts before code
 

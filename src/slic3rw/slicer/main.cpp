@@ -1,0 +1,246 @@
+// Copyright (c) 2026 liucl
+// SPDX-License-Identifier: AGPL-3.0-only
+//
+// slic3rw_slicer — the slicing service. This is the only program of mine that
+// links libslic3r and wx; the licence boundary of the whole design rests on
+// that, so nothing here may be reused by the shell.
+//
+// It is the GUI application with its window hidden: the point is not to be
+// headless in the cheap way, it is to slice through the same code the user
+// clicks through (presets, plater, background slicing, G-code export), so the
+// output is identical rather than merely similar.
+//
+// Environment:
+//   SLIC3RW_PORT   preferred loopback port (0 = ephemeral, the default)
+//   SLIC3RW_TOKEN  bearer token; generated when unset
+//
+// On success one line goes to stdout, for the shell to parse:
+//   {"ready":true,"port":N,"token":"..."}
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <random>
+#include <string>
+
+namespace {
+
+// Startup tracing. A windowed GUI process cannot rely on a console, so every
+// stage writes a line to a file next to the executable until the service is up.
+std::FILE *trace_file()
+{
+    static std::FILE *file = [] {
+        std::FILE *f = nullptr;
+        if (const char *path = std::getenv("SLIC3RW_TRACE"); path != nullptr && *path != '\0')
+            f = std::fopen(path, "a");
+        return f;
+    }();
+    return file;
+}
+
+void trace(const char *what)
+{
+    if (std::FILE *f = trace_file()) {
+        std::fprintf(f, "%s\n", what);
+        std::fflush(f);
+    }
+}
+
+struct BootTrace
+{
+    BootTrace() { trace("boot: before wxEntry"); }
+};
+
+BootTrace g_boot_trace;
+
+} // namespace
+
+#include <wx/app.h>
+#include <wx/init.h>
+
+#include <boost/dll/runtime_symbol_info.hpp>
+#include <boost/filesystem.hpp>
+
+#include "libslic3r/Platform.hpp"
+#include "libslic3r/Thread.hpp"
+#include "libslic3r/Utils.hpp"
+#include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/GUI_Init.hpp"
+#include "slic3r/GUI/MainFrame.hpp"
+
+#include "RpcServer.hpp"
+#include "SlicerService.hpp"
+
+namespace {
+
+namespace fs = boost::filesystem;
+
+// GUI_App refuses to start unless resources_dir() points at a real directory:
+// on_init_inner() checks it before doing anything else. CLI::setup() does this
+// for the command line app; a service has to do it for itself. The lookup order
+// is the environment override, then <exe>/resources, then the nearest ancestor
+// that has resources/profiles — so the exe can live anywhere under the build
+// tree and still find one.
+void set_up_resource_dirs()
+{
+    fs::path resources;
+    if (const char *override = std::getenv("SLIC3RW_RESOURCES"); override != nullptr && *override != '\0')
+        resources = fs::path(override);
+
+    if (resources.empty()) {
+        const fs::path exe_dir = fs::path(boost::dll::program_location().string()).parent_path();
+        fs::path probe = exe_dir;
+        for (int depth = 0; depth <= 4 && resources.empty(); ++depth) {
+            if (fs::is_directory(probe / "resources" / "profiles"))
+                resources = probe / "resources";
+            probe = probe.parent_path();
+        }
+    }
+
+    if (resources.empty()) {
+        trace("resources: none found");
+        return;
+    }
+
+    Slic3r::set_resources_dir(resources.string());
+    Slic3r::set_var_dir((resources / "images").string());
+    Slic3r::set_local_dir((resources / "i18n").string());
+    Slic3r::set_sys_shapes_dir((resources / "shapes").string());
+    Slic3r::set_custom_gcodes_dir((resources / "custom_gcodes").string());
+    trace(("resources: " + resources.string()).c_str());
+}
+
+std::string make_token()
+{
+    std::random_device rd;
+    std::mt19937_64    gen(rd());
+    std::uniform_int_distribution<int> dist(0, 15);
+    std::string token;
+    token.reserve(32);
+    for (int i = 0; i < 32; ++i)
+        token.push_back("0123456789abcdef"[dist(gen)]);
+    return token;
+}
+
+std::string env_or(const char *name, const std::string &fallback)
+{
+    const char *value = std::getenv(name);
+    return (value != nullptr && *value != '\0') ? std::string(value) : fallback;
+}
+
+} // namespace
+
+class SlicerApp : public Slic3r::GUI::GUI_App
+{
+public:
+    bool OnInit() override
+    {
+        trace("oninit: enter");
+        if (!Slic3r::GUI::GUI_App::OnInit()) {
+            trace("oninit: GUI_App::OnInit returned false");
+            return false;
+        }
+        trace("oninit: GUI_App::OnInit returned true");
+
+        // The service has no UI: the window exists because the plater lives in
+        // it, but it must not be shown.
+        if (this->mainframe != nullptr)
+            this->mainframe->Hide();
+
+        unsigned short port = 0;
+        if (const std::string value = env_or("SLIC3RW_PORT", "0"); !value.empty())
+            port = (unsigned short) std::atoi(value.c_str());
+        const std::string token = env_or("SLIC3RW_TOKEN", make_token());
+
+        m_service = std::make_unique<slic3rw::SlicerService>();
+        m_server  = std::make_unique<slic3rw::RpcServer>(*m_service, token);
+        m_service->set_emitter([this](const std::string &event, const nlohmann::json &data) {
+            m_server->emit(event, data);
+        });
+
+        trace("oninit: binding port");
+        if (!m_server->start(port)) {
+            trace("oninit: cannot bind loopback port");
+            return false;
+        }
+        trace("oninit: serving");
+
+        std::printf("{\"ready\":true,\"port\":%u,\"token\":\"%s\"}\n", (unsigned) m_server->port(), token.c_str());
+        std::fflush(stdout);
+        return true;
+    }
+
+    int OnExit() override
+    {
+        if (m_service)
+            m_service->shutdown();
+        if (m_server)
+            m_server->stop();
+        return Slic3r::GUI::GUI_App::OnExit();
+    }
+
+private:
+    std::unique_ptr<slic3rw::SlicerService> m_service;
+    std::unique_ptr<slic3rw::RpcServer>     m_server;
+};
+
+// GUI_Init.cpp does not use wxIMPLEMENT_APP either: it constructs the GUI_App
+// itself (so it can run the single-instance check first), hands it to wx, and
+// then calls wxEntry. We take the same route, minus the single-instance check —
+// a service must be startable more than once — and wrap it in a trace so a
+// failure before OnInit is visible.
+wxIMPLEMENT_APP_NO_MAIN(SlicerApp);
+
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int)
+{
+    trace("winmain: constructing app");
+    try {
+        // CLI::run() does these three before anything else. They are not
+        // decoration: save_main_thread_id() is what libslic3r uses to tell the
+        // GUI thread from workers, and without it every AppConfig::save() and
+        // every "UI thread only" guard in the library fires on the main thread.
+        Slic3r::set_current_thread_name("slic3rw_slicer_main");
+        Slic3r::save_main_thread_id();
+        Slic3r::detect_platform();
+
+        set_up_resource_dirs();
+
+        // GUI_App::on_init_inner() writes into init_params unconditionally (it
+        // parks the preset substitutions there), so the service has to hand it a
+        // live object exactly like GUI_Run() does. There are no command line
+        // arguments: everything the service needs arrives through the API.
+        static char                argv0[] = "slic3rw_slicer";
+        static char               *argv[]  = {argv0, nullptr};
+        static Slic3r::GUI::GUI_InitParams init_params;
+        init_params.argc = 1;
+        init_params.argv = argv;
+
+        auto *app = new SlicerApp();
+        app->init_params = &init_params;
+        trace("winmain: app constructed");
+        wxApp::SetInstance(app);
+        // Tell the service which thread is the GUI thread while we are still on
+        // it; wxTheApp is not readable from the HTTP workers.
+        slic3rw::SlicerService::note_gui_thread(app);
+        trace("winmain: entering wxEntry");
+        const int rc = wxEntry(hInstance);
+        trace(("winmain: wxEntry returned " + std::to_string(rc)).c_str());
+        return rc;
+    } catch (const std::exception &ex) {
+        trace((std::string("winmain: exception: ") + ex.what()).c_str());
+        return 2;
+    } catch (...) {
+        trace("winmain: unknown exception");
+        return 3;
+    }
+}

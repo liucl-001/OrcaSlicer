@@ -2221,6 +2221,11 @@ public:
     bool                        operator< (const ConfigOptionInts& rhs) const throw() { return this->values < rhs.values; }
 
     using ConfigOptionInts::operator==;
+    // C++20 adds rewritten candidates for `a == b`, which makes comparing two
+    // ConfigOptionEnumsGenericTempl ambiguous between this overload and the
+    // inherited operator==(const ConfigOption&). An exact-type overload wins
+    // over both and keeps the meaning unchanged.
+    bool                        operator==(const ConfigOptionEnumsGenericTempl& rhs) const { return this->values == rhs.values; }
     bool                        operator==(const ConfigOptionInts& rhs) const
     {
         if (rhs.type() != this->type())

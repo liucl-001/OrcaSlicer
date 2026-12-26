@@ -10,8 +10,10 @@ project(xyz_slic3rw CXX)
 # 绝不允许被 OrcaSlicer 的 AGPL exe 链接 —— 一旦链进去，这部分代码事实上就随 AGPL 分发，
 # 三份代码的切分就白做了。需要能力时走 HTTP，不要把这里的静态库当便捷函数库用。
 
-set(CMAKE_CXX_STANDARD 17)
+# 本目录独立编译，不跟着上游的 C++17 走：新标准开满，不用为老编译器留后路。
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(MSVC)
   add_compile_options(/utf-8 /EHsc /GR /W4)

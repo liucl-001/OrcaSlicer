@@ -114,7 +114,6 @@ class SpeedDialWebDialog;
 class TerminalDialog;
 class ActionRegistry;
 class HttpServer;
-class SlicerRpcServer;
 class ImGuiWrapper;
 class OpenGLManager;
 class UpgradeNetworkJob;
@@ -384,8 +383,6 @@ private:
     bool             m_show_error_msgdlg{false};
     wxString         m_info_dialog_content;
     std::unique_ptr<HttpServer> m_http_server;
-    // Loopback JSON-RPC / MCP endpoint that drives the running instance.
-    std::unique_ptr<SlicerRpcServer> m_slicer_rpc;
     bool             m_show_gcode_window{true};
     boost::thread    m_check_network_thread;
 public:

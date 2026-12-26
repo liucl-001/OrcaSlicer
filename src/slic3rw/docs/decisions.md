@@ -213,3 +213,15 @@ wx）、`pluginhost`（PSL）、`slic3rw_studio`（PSL，含 transport 与 web�
 **理由**：把系统库塞进包里体积大且不可靠；包管理器本来就是干这个的。
 
 **影响**：每个发行版都要有包定义，CI 里要按发行版跑一次安装冒烟。
+
+---
+
+## D-015 slic3rw 一律 C++20，上游头文件按需修
+
+**决定**：`src/slic3rw` 下所有 target 用 C++20（`cxx_std_20`，`CXX_EXTENSIONS OFF`），不跟随上游的 C++17。上游头文件在 C++20 下编不过时，做**最小、无语义变化**的修补，不把我们的代码降回 C++17。
+
+**理由**：这个目录是独立编译的，没有跟上游同一编译单元的必要。语言标准是白拿的生产力，为兼容老标准写的别扭代码没有收益。真正的阻力只有一处：C++20 的改写候选（rewritten candidates）会让上游 `ConfigOptionEnumsGenericTempl` 的 `operator==` 二义化——这是上游在 C++17 下"恰好没报错"，不是我们需要让步。
+
+**已做的修补**：`src/libslic3r/Config.hpp` 给 `ConfigOptionEnumsGenericTempl` 加一个同类型 `operator==`（精确匹配胜过两个需要转换的候选），带注释说明原因。语义与原实现一致。
+
+**影响**：改这个头会触发 libslic3r 整体重编；以后再遇到同类问题，先判断"是我们写错"还是"上游在 C++17 下的隐性二义"，后者才修上游，并且只修到能编过。
