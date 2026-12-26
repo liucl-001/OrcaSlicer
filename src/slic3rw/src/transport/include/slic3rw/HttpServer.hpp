@@ -9,11 +9,13 @@
 // is a client of this. Nothing else opens a port, which is why the ownership checks below are the
 // whole security story rather than one layer of it.
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 
 #include "slic3rw/RouteTable.hpp"
@@ -91,6 +93,10 @@ private:
 
     Config cfg_;
     std::unique_ptr<httplib::Server> server_;
+    // The listen loop runs here and is joined before the server object goes away. Leaving it
+    // detached meant a thread could still be inside listen_after_bind() when the unique_ptr was
+    // reset, which is a use-after-free that shows up as a crash on the next allocation.
+    std::thread listen_;
     RouteTable routes_;
     SseHub hub_;
     mutable std::mutex tokens_mu_;
@@ -98,7 +104,7 @@ private:
     std::mutex web_mu_;
     std::string web_root_;  // empty = serve no workbench bundle
     int port_ = 0;
-    bool running_ = false;
+    std::atomic<bool> running_{false};
 };
 
 }  // namespace slic3rw

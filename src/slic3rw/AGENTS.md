@@ -105,6 +105,21 @@ ctest --test-dir F:\slic3rw-build --output-on-failure
 - `panel_demo <port> web/dist` serves the bundle without the shell, which is how the static route is
   exercised.
 
+Two test binaries run under `ctest`: `transport_smoke` (end-to-end, one instance of every role) and
+`transport_tests` (the unit suite — route ownership, the event bus, the HTTP service, proxy, gateway).
+New behaviour needs a case in `transport_tests`; a fix for a reported bug needs the case that fails
+before it and passes after.
+
+Coverage is a criterion, not a vibe:
+
+```powershell
+powershell -File src/slic3rw/tools/coverage.ps1 -Jobs 8 -Threshold 80
+```
+
+It rebuilds with `SLIC3RW_COVERAGE=ON` (`/Zi /Od`, otherwise the optimiser merges lines away), runs the
+suite under `Microsoft.CodeCoverage.Console`, and exits non-zero if any file under
+`src/slic3rw/src/transport` is below the threshold. Per-file, not a blended average.
+
 ## 9. Working agreements
 
 - **Small steps, committed.** One runnable step, one commit. Do not accumulate a large dirty tree.

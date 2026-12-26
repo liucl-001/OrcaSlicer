@@ -45,3 +45,17 @@ enable_testing()
 add_executable(transport_smoke smoke/transport_smoke.cpp)
 target_link_libraries(transport_smoke PRIVATE slic3rw_transport)
 add_test(NAME transport_smoke COMMAND transport_smoke)
+
+# The unit suite: route ownership, the event bus and the HTTP service, asserted case by case.
+add_executable(transport_tests tests/transport_tests.cpp)
+target_link_libraries(transport_tests PRIVATE slic3rw_transport)
+add_test(NAME transport_tests COMMAND transport_tests)
+
+# Coverage is measured, not asserted. This target is what tools/coverage.ps1 instruments, and the
+# acceptance criterion (>80% line coverage of the transport sources) is read off that report.
+option(SLIC3RW_COVERAGE "build the transport with line-level debug info for coverage runs" OFF)
+if(SLIC3RW_COVERAGE AND MSVC)
+  target_compile_options(slic3rw_transport PRIVATE /Zi /Od)
+  target_compile_options(transport_tests PRIVATE /Zi /Od)
+  target_link_options(transport_tests PRIVATE /DEBUG /OPT:NOREF /OPT:NOICF)
+endif()

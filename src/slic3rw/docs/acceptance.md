@@ -19,15 +19,30 @@
 
 判据：
 
-- `ctest --test-dir F:\slic3rw-build` 全绿，`transport_smoke` 的断言条数不小于上一次（现为 25 条）。
+- `ctest --test-dir F:\slic3rw-build` 全绿，两套件都过：`transport_smoke`（端到端冒烟，25 条断言）
+  与 `transport_tests`（单元套件，21 个用例 / 144 条断言）。断言数只许涨，不许为了过而删。
 - 起 `panel_demo <port> web/dist`，人工只需确认三件事：`/` 返回 200；`/assets/*.js` 200；
   无 token 打 `/api` 得 401、插件 token 打别人的前缀得 403、插件 token 打
   `/api/plugin/publish` 得 200。
+- **行覆盖率**：`tools/coverage.ps1` 跑完，`src/slic3rw/src/transport` 下每个文件的行覆盖率都
+  ≥ 80%，并且脚本退出码为 0。判据是「每个文件」，不是一个混合平均分 —— 90% 的整体分数不能
+  让一个 40% 的文件合格。
 
 ```powershell
 cmake --build F:\slic3rw-build
 ctest --test-dir F:\slic3rw-build --output-on-failure
+powershell -File src/slic3rw/tools/coverage.ps1 -Jobs 8 -Threshold 80
 ```
+
+覆盖率怎么量：`SLIC3RW_COVERAGE=ON` 给传输库加 `/Zi /Od`（否则优化器会把行合并掉，量出来不
+是真相），再用 VS 自带的 `Microsoft.CodeCoverage.Console collect -f xml` 跑单元套件，按 profiler
+给出的行范围逐文件统计。脚本自己判断阈值，不靠人看表。首次记录（2026-12-26）：
+`HttpServer.cpp 83.3%`、`HttpClient.cpp 88.9%`、`RouteTable.cpp 98.3%`、`SseHub.cpp 100%`，合计
+92.7% / 689 行。
+
+覆盖率先交付就抓到一个真 bug：`HttpServer::stop()` 之前把监听线程 detach 掉就 `reset()` 服务器，
+监听线程可能在对象已析构后写 `running_`，表现为下一个测试随机崩在 `0xC0000409`。现在监听线程
+是成员，`stop()` 先 `join()` 再 `reset()`。
 
 ## 阶段 1 — 切片服务（G-code 逐字节）
 

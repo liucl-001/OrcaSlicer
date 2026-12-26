@@ -283,18 +283,22 @@ bool HttpServer::start(std::string* error) {
         return false;
     }
     running_ = true;
-    std::thread([this] {
+    listen_ = std::thread([this] {
         const bool served = server_->listen_after_bind();
-        (void)served;
+        (void) served;
         running_ = false;
-    }).detach();
+    });
     return true;
 }
 
 void HttpServer::stop() {
     if (!server_)
         return;
+    // stop() makes listen_after_bind() return; joining before the reset is what keeps the listen
+    // thread from writing to a destroyed server.
     server_->stop();
+    if (listen_.joinable())
+        listen_.join();
     server_.reset();
     running_ = false;
 }
