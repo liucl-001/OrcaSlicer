@@ -53,6 +53,12 @@ public:
 
     unsigned short port() const;
 
+    // Serves the workbench bundle (the built web/dist) at /. Set before start().
+    // Static files are readable without the token on purpose: a browser opening
+    // the page cannot put a header on its own navigation, and the bundle is only
+    // code — every method call still needs the token.
+    void set_web_root(std::string directory);
+
     // Fans one event out to every subscriber; safe from any thread.
     void emit(const std::string &event, const nlohmann::json &data);
 

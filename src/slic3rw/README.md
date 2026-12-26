@@ -23,9 +23,11 @@ cmake --build build && ctest --test-dir build
 `panel_demo <port> web/dist` also serves the workbench bundle, which is how the shell's static
 route is exercised without building the shell.
 
-`web/` runs against a mock host in a plain browser (`npm run dev`), so a panel can be built without a
-C++ rebuild; with a real shell, `XYZSLICER_WEBUI_DEV=http://127.0.0.1:5173` points the WebView at that
-dev server.
+`web/` builds to `web/dist`, and **the slicing service serves that bundle itself** at `/` — open
+`http://127.0.0.1:<port>/?token=<token>` and the workbench is there, no vite, no shell. The path is
+`SLIC3RW_WEB_ROOT`, else the source-tree location baked in at configure time, else `web/dist` beside the
+exe. For front-end work `npm run dev` gives hot reload and proxies `/rpc` and `/events` to the same
+service.
 
 ## Rules
 

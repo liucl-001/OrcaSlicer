@@ -122,6 +122,32 @@ void set_up_resource_dirs()
     trace(("resources: " + resources.string()).c_str());
 }
 
+// The workbench bundle. Order: the environment override, then the source-tree location baked in at
+// configure time, then next to the exe — a packaged build puts web/dist beside the binary, while a
+// build-tree run has the bundle only in the source tree. A missing bundle is not an error: the
+// service is still a complete API.
+std::string find_web_root()
+{
+    if (const char *override = std::getenv("SLIC3RW_WEB_ROOT"); override != nullptr && *override != '\0')
+        return fs::path(override).string();
+
+#ifdef SLIC3RW_WEB_DIST_DEFAULT
+    if (fs::is_regular_file(fs::path(SLIC3RW_WEB_DIST_DEFAULT) / "index.html"))
+        return fs::path(SLIC3RW_WEB_DIST_DEFAULT).string();
+#endif
+
+    const fs::path exe_dir = fs::path(boost::dll::program_location().string()).parent_path();
+    fs::path probe = exe_dir;
+    for (int depth = 0; depth <= 6; ++depth) {
+        if (fs::is_regular_file(probe / "web" / "dist" / "index.html"))
+            return (probe / "web" / "dist").string();
+        if (!probe.has_parent_path())
+            break;
+        probe = probe.parent_path();
+    }
+    return {};
+}
+
 std::string make_token()
 {
     std::random_device rd;
@@ -176,6 +202,11 @@ public:
         m_service->set_emitter([this](const std::string &event, const nlohmann::json &data) {
             m_server->emit(event, data);
         });
+
+        const std::string web_root = find_web_root();
+        if (!web_root.empty())
+            m_server->set_web_root(web_root);
+        trace("oninit: web root " + (web_root.empty() ? std::string("none") : web_root));
 
         trace("oninit: binding port");
         if (!m_server->start(port)) {

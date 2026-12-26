@@ -28,6 +28,13 @@ target_link_libraries(slic3rw_slicer_service PUBLIC libslic3r libslic3r_gui)
 add_executable(slic3rw_slicer WIN32 main.cpp)
 target_link_libraries(slic3rw_slicer PRIVATE slic3rw_slicer_service)
 
+# Where the workbench bundle usually is. The build tree and the source tree are separate, so the
+# service cannot find web/dist by walking up from its own exe; the configured source directory is
+# baked in instead, and SLIC3RW_WEB_ROOT overrides it at run time.
+target_compile_definitions(slic3rw_slicer PRIVATE
+    SLIC3RW_WEB_DIST_DEFAULT="${CMAKE_SOURCE_DIR}/src/slic3rw/web/dist"
+)
+
 # Debug info in Release too: a crash inside the GUI init path is otherwise
 # impossible to place. Costs disk, buys the only stack trace we can get.
 if (MSVC)
