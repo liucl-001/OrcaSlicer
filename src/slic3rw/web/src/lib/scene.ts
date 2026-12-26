@@ -7,7 +7,7 @@
 // builders here (rather than inside the component) means they can be unit-tested without a canvas.
 
 import * as THREE from 'three'
-import type { BBox, BedInfo, LayerPreview, MeshInfo } from './slicer'
+import type { BBox, BedInfo, LayerPreview, MeshInfo, SeamPreview } from './slicer'
 
 export function bedOutline(bed: BedInfo): THREE.BufferGeometry {
   const points = bed.shape.map(([x, y]) => new THREE.Vector3(x, y, 0))
@@ -63,6 +63,39 @@ function appendSegments(target: number[], flat: number[] | undefined, z: number)
   for (let i = 0; i + 3 < flat.length; i += 4) {
     target.push(flat[i], flat[i + 1], z, flat[i + 2], flat[i + 3], z)
   }
+}
+
+/** Seam points as a geometry. They sit a hair above the layer the service reported, so they read as
+ *  dots on the wall instead of fighting the surface they belong to. */
+export function seamPoints(preview: SeamPreview): THREE.BufferGeometry {
+  const positions = new Float32Array(preview.points.length * 3)
+  preview.points.forEach((point, i) => {
+    positions[i * 3] = point.x
+    positions[i * 3 + 1] = point.y
+    positions[i * 3 + 2] = point.z + 0.05
+  })
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  return geometry
+}
+
+/** The given facets of `mesh`, as their own geometry — a highlight on the faces the service called
+ *  overhanging, cut from the same vertices the mesh was built from. */
+export function overhangGeometry(mesh: MeshInfo, facets: number[]): THREE.BufferGeometry {
+  const positions = new Float32Array(facets.length * 9)
+  let out = 0
+  for (const facet of facets) {
+    for (let corner = 0; corner < 3; corner++) {
+      const vertex = mesh.indices[facet * 3 + corner]
+      positions[out++] = mesh.vertices[vertex * 3]
+      positions[out++] = mesh.vertices[vertex * 3 + 1]
+      positions[out++] = mesh.vertices[vertex * 3 + 2]
+    }
+  }
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  geometry.computeVertexNormals()
+  return geometry
 }
 
 export function unionBox(boxes: BBox[]): BBox | null {

@@ -14,8 +14,10 @@ import {
   type JobStatus,
   type LayerPreview,
   type MeshInfo,
+  type OverhangPreview,
   type PresetLists,
-  type Json,
+  type SeamPreview,
+  type PlateInfo,
 } from './lib/slicer'
 
 const client = new SlicerClient()
@@ -29,10 +31,16 @@ const state = ref<DocumentState | null>(null)
 const bed = ref<BedInfo | null>(null)
 const meshes = ref<MeshInfo[]>([])
 const presets = ref<PresetLists | null>(null)
+const plates = ref<PlateInfo[]>([])
 
 const printer = ref('')
 const process = ref('')
 const filament = ref('')
+
+const selected = ref<number | null>(null)
+const move = ref({ x: 0, y: 0, z: 0 })
+const rotateDeg = ref(90)
+const scaleFactor = ref(1.1)
 
 const job = ref<JobStatus | null>(null)
 const percent = ref(0)
@@ -41,20 +49,36 @@ const gcodePath = ref('')
 
 // Paths are typed rather than picked: the file lives on the machine running the slicing service,
 // which is not necessarily the machine the browser is on. A desktop shell replaces these with a
-// native file dialog and calls the same two methods.
+// native file dialog and calls the same methods.
 const modelPath = ref('')
+const projectPath = ref('')
 const outDir = ref('')
 
+const previewMode = ref<'none' | 'layer' | 'seam' | 'overhang'>('none')
 const preview = ref<LayerPreview | null>(null)
+const seam = ref<SeamPreview | null>(null)
+const overhangFaces = ref<Record<number, number[]> | null>(null)
 const layerLimit = ref(0)
 const showTravel = ref(false)
 const previewBusy = ref(false)
 
 const log = ref<string[]>([])
 
+const shownLayers = computed<LayerPreview | null>(() => {
+  if (!preview.value) return null
+  const limit = Math.min(Math.max(1, layerLimit.value), preview.value.layers.length)
+  return { ...preview.value, layers: preview.value.layers.slice(0, limit) }
+})
+
+const currentLayerZ = computed(() => {
+  const layers = preview.value?.layers
+  if (!layers?.length) return null
+  return layers[Math.min(Math.max(1, layerLimit.value), layers.length) - 1].z
+})
+
 function note(message: string) {
   const stamp = new Date().toLocaleTimeString()
-  log.value = [`${stamp}  ${message}`, ...log.value].slice(0, 60)
+  log.value = [`${stamp}  ${message}`, ...log.value].slice(0, 80)
 }
 
 function fail(e: unknown) {
@@ -63,14 +87,6 @@ function fail(e: unknown) {
   note(`错误：${message}`)
 }
 
-// The slider cuts the path list down to the layers at or below the chosen height; the request itself
-// asks for the whole range once, because a request per slider tick is a request per mouse pixel.
-const shownLayers = computed<LayerPreview | null>(() => {
-  if (!preview.value) return null
-  const limit = Math.min(Math.max(1, layerLimit.value), preview.value.layers.length)
-  return { ...preview.value, layers: preview.value.layers.slice(0, limit) }
-})
-
 async function refreshDocument() {
   state.value = await client.call<DocumentState>('document.state')
   bed.value = await client.call<BedInfo>('plate.bed', { plate: state.value.current_plate })
@@ -78,6 +94,9 @@ async function refreshDocument() {
   for (const object of state.value.objects)
     meshesOut.push(await client.call<MeshInfo>('object.mesh', { id: object.id }))
   meshes.value = meshesOut
+  plates.value = await client.call<PlateInfo[]>('plate.list')
+  if (selected.value !== null && !state.value.objects.some((o) => o.id === selected.value))
+    selected.value = null
 }
 
 async function refreshPresets() {
@@ -101,61 +120,158 @@ async function start() {
   }
 }
 
-async function loadModel() {
+async function run(action: () => Promise<void>, label?: string) {
+  busy.value = true
+  error.value = ''
+  try {
+    await action()
+    if (label) note(label)
+  } catch (e) {
+    fail(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+function loadModel() {
   const path = modelPath.value.trim()
   if (!path) {
     error.value = '先填模型文件路径（STL / 3MF / OBJ）'
     return
   }
-  busy.value = true
-  error.value = ''
-  try {
-    const added = await client.call<{ objects: { id: number; name: string }[] }>('object.add_file', {
+  void run(async () => {
+    const added = await client.call<{ objects: number[] }>('object.add_file', {
       plate: state.value?.current_plate ?? 1,
       path,
     })
     await refreshDocument()
-    note(`已导入 ${added.objects.map((o) => o.name).join('、') || path}`)
-  } catch (e) {
-    fail(e)
-  } finally {
-    busy.value = false
-  }
+    note(`已导入 ${path}（现有 ${added.objects.length} 个对象）`)
+  })
 }
 
-async function removeObject(id: number) {
-  busy.value = true
-  try {
+function newProject() {
+  void run(async () => {
+    await client.call('document.new')
+    preview.value = null
+    seam.value = null
+    overhangFaces.value = null
+    await refreshDocument()
+    note('新建工程')
+  })
+}
+
+function openProject() {
+  const path = projectPath.value.trim()
+  if (!path) {
+    error.value = '先填工程文件路径（.3mf）'
+    return
+  }
+  void run(async () => {
+    await client.call('document.open', { path })
+    preview.value = null
+    await refreshDocument()
+    note(`已打开 ${path}`)
+  })
+}
+
+function saveProject() {
+  const path = projectPath.value.trim()
+  if (!path) {
+    error.value = '先填工程文件路径（.3mf）'
+    return
+  }
+  void run(async () => {
+    const saved = await client.call<{ path: string; size: number }>('document.save', { path })
+    note(`工程已保存 ${saved.path}（${(saved.size / 1024).toFixed(0)} KB）`)
+  })
+}
+
+function removeObject(id: number) {
+  void run(async () => {
     await client.call('object.remove', { id })
     await refreshDocument()
-  } catch (e) {
-    fail(e)
-  } finally {
-    busy.value = false
-  }
+    note('已移除对象')
+  })
 }
 
-async function arrange() {
-  busy.value = true
-  try {
+function duplicate() {
+  const id = selected.value
+  if (id === null) {
+    error.value = '先选一个对象'
+    return
+  }
+  void run(async () => {
+    const out = await client.call<{ ids: number[] }>('object.duplicate', { id, count: 1 })
+    await refreshDocument()
+    note(`已复制为 #${out.ids.join(', #')}`)
+  })
+}
+
+function applyMove() {
+  const id = selected.value
+  if (id === null) return
+  void run(async () => {
+    await client.call('object.transform', { id, translate: [move.value.x, move.value.y, move.value.z] })
+    await refreshDocument()
+    note(`已移动 (${move.value.x}, ${move.value.y}, ${move.value.z})`)
+  })
+}
+
+function applyRotate() {
+  const id = selected.value
+  if (id === null) return
+  void run(async () => {
+    await client.call('object.transform', { id, rotate: rotateDeg.value })
+    await refreshDocument()
+    note(`已旋转 ${rotateDeg.value}°`)
+  })
+}
+
+function applyScale() {
+  const id = selected.value
+  if (id === null) return
+  void run(async () => {
+    await client.call('object.transform', { id, scale: scaleFactor.value })
+    await refreshDocument()
+    note(`已缩放 ×${scaleFactor.value}`)
+  })
+}
+
+function arrange() {
+  void run(async () => {
     await client.call('object.arrange', { plate: state.value?.current_plate ?? 1 })
     note('正在排列…')
-  } catch (e) {
-    fail(e)
-    busy.value = false
-  }
+  })
 }
 
-async function applyPresets() {
-  try {
-    await client.call('preset.set', { printer: printer.value, process: process.value, filament: filament.value })
+function addPlate() {
+  void run(async () => {
+    await client.call('plate.add', {})
+    await refreshDocument()
+    note('已新增盘')
+  })
+}
+
+function selectPlate(plate: number) {
+  void run(async () => {
+    await client.call('plate.select', { plate })
+    preview.value = null
+    await refreshDocument()
+  })
+}
+
+function applyPresets() {
+  void run(async () => {
+    await client.call('preset.set', {
+      printer: printer.value,
+      process: process.value,
+      filament: filament.value,
+    })
     note('已切换预设')
-  } catch (e) {
-    fail(e)
-  }
+  })
 }
 
-async function slice() {
+function slice() {
   if (!state.value) return
   const out = outDir.value.trim()
   if (!out) {
@@ -166,32 +282,34 @@ async function slice() {
   error.value = ''
   percent.value = 0
   preview.value = null
-  try {
-    const started = await client.call<{ job: string }>('slice.start', {
-      plates: [state.value.current_plate],
-      export: { dir: out, name: 'plate' },
-    })
-    job.value = { job: started.job, state: 'running', percent: 0 }
-    note(`开始切片 ${started.job}`)
-  } catch (e) {
-    fail(e)
-    busy.value = false
-  }
+  void (async () => {
+    try {
+      const started = await client.call<{ job: string }>('slice.start', {
+        plates: [state.value!.current_plate],
+        export: { dir: out, name: 'plate' },
+      })
+      job.value = { job: started.job, state: 'running', percent: 0 }
+      note(`开始切片 ${started.job}`)
+    } catch (e) {
+      fail(e)
+      busy.value = false
+    }
+  })()
 }
 
-async function cancel() {
+function cancel() {
   if (!job.value) return
-  try {
-    await client.call('job.cancel', { job: job.value.job })
+  void run(async () => {
+    await client.call('job.cancel', { job: job.value!.job })
     note('已请求取消')
-  } catch (e) {
-    fail(e)
-  }
+  })
 }
 
-async function afterJobDone(data: Json) {
+async function afterJobDone(data: unknown) {
   const payload = data as { job?: string; ok?: boolean; error?: string }
   busy.value = false
+  // The job is over either way; leaving it set would keep the progress bar on screen forever.
+  job.value = null
   if (!payload.ok) {
     note(`切片失败：${payload.error ?? '未知原因'}`)
     return
@@ -203,15 +321,16 @@ async function afterJobDone(data: Json) {
     )
     gcodePath.value = result.result.files[0]?.path ?? ''
     note(`切片完成：${gcodePath.value}`)
-    await loadPreview()
+    if (previewMode.value === 'none' || previewMode.value === 'layer') void showLayers()
   } catch (e) {
     fail(e)
   }
 }
 
-async function loadPreview() {
+async function showLayers() {
   if (!state.value) return
   previewBusy.value = true
+  previewMode.value = 'layer'
   try {
     const full = await client.call<LayerPreview>('layer.preview', {
       plate: state.value.current_plate,
@@ -226,6 +345,63 @@ async function loadPreview() {
   } finally {
     previewBusy.value = false
   }
+}
+
+async function showSeam() {
+  if (!state.value) return
+  previewBusy.value = true
+  previewMode.value = 'seam'
+  preview.value = null
+  try {
+    seam.value = await client.call<SeamPreview>('seam.preview', { plate: state.value.current_plate })
+    note(`接缝：${seam.value.count} 点`)
+  } catch (e) {
+    fail(e)
+  } finally {
+    previewBusy.value = false
+  }
+}
+
+async function showOverhang() {
+  if (!state.value) return
+  previewBusy.value = true
+  previewMode.value = 'overhang'
+  preview.value = null
+  seam.value = null
+  try {
+    const out = await client.call<OverhangPreview>('overhang.preview', {
+      plate: state.value.current_plate,
+      angle: 45,
+    })
+    // Facet ids are per volume; the merged mesh numbers them across all volumes in order, so the
+    // per-volume ids are shifted by the facets that came before. The result stays keyed by object,
+    // because each object has its own vertex buffer.
+    const byObject: Record<number, number[]> = {}
+    for (const group of out.faces) {
+      const mesh = meshes.value.find((m) => m.id === group.object)
+      if (!mesh) continue
+      let base = 0
+      for (const part of mesh.parts) {
+        if (part.name === group.volume) break
+        base += part.facets
+      }
+      const list = (byObject[group.object] ??= [])
+      for (const face of group.faces) list.push(base + face)
+    }
+    overhangFaces.value = byObject
+    note(`悬垂面：${Object.values(byObject).reduce((n, list) => n + list.length, 0)} 个（角度 ${out.angle}°）`)
+  } catch (e) {
+    fail(e)
+  } finally {
+    previewBusy.value = false
+  }
+}
+
+function clearPreview() {
+  previewMode.value = 'none'
+  preview.value = null
+  seam.value = null
+  overhangFaces.value = null
 }
 
 let closeEvents: (() => void) | null = null
@@ -285,6 +461,19 @@ onBeforeUnmount(() => closeEvents?.())
       </div>
     </header>
 
+    <div v-if="plates.length > 1" class="plates">
+      <button
+        v-for="plate in plates"
+        :key="plate.plate"
+        class="tab"
+        :class="{ active: plate.plate === (state?.current_plate ?? 1) }"
+        @click="selectPlate(plate.plate)"
+      >
+        盘 {{ plate.plate }}
+      </button>
+      <button class="tab add" @click="addPlate">＋</button>
+    </div>
+
     <div class="body">
       <aside class="panel left">
         <h2>导入</h2>
@@ -296,12 +485,29 @@ onBeforeUnmount(() => closeEvents?.())
         />
         <button class="wide" :disabled="busy || !connected" @click="loadModel">导入模型</button>
 
+        <h2>工程</h2>
+        <input
+          v-model="projectPath"
+          class="pathInput"
+          placeholder="工程绝对路径，如 D:\models\part.3mf"
+        />
+        <div class="row gap">
+          <button :disabled="busy || !connected" @click="newProject">新建</button>
+          <button :disabled="busy || !connected" @click="openProject">打开</button>
+          <button :disabled="busy || !connected" @click="saveProject">保存</button>
+        </div>
+
         <h2>对象</h2>
         <ul class="objects">
-          <li v-for="object in state?.objects ?? []" :key="object.id">
+          <li
+            v-for="object in state?.objects ?? []"
+            :key="object.id"
+            :class="{ selected: object.id === selected }"
+            @click="selected = object.id"
+          >
             <div class="row">
-              <span class="name">{{ object.name }}</span>
-              <button class="tiny" @click="removeObject(object.id)">移除</button>
+              <span class="name">#{{ object.id }} {{ object.name }}</span>
+              <button class="tiny" @click.stop="removeObject(object.id)">移除</button>
             </div>
             <div class="muted small">
               {{ object.volumes }} 体 / {{ object.instances }} 实例 ·
@@ -313,26 +519,62 @@ onBeforeUnmount(() => closeEvents?.())
           <li v-if="!(state?.objects ?? []).length" class="muted">还没有对象，先导入一个模型。</li>
         </ul>
 
+        <h2>变换{{ selected === null ? '（先选对象）' : ` #${selected}` }}</h2>
+        <div class="grid-3">
+          <input v-model.number="move.x" class="num" type="number" step="1" title="X 位移" />
+          <input v-model.number="move.y" class="num" type="number" step="1" title="Y 位移" />
+          <input v-model.number="move.z" class="num" type="number" step="1" title="Z 位移" />
+          <button class="tiny" :disabled="busy || selected === null" @click="applyMove">移动</button>
+        </div>
+        <div class="grid-2">
+          <input v-model.number="rotateDeg" class="num" type="number" step="15" title="绕 Z 旋转角度（度）" />
+          <button class="tiny" :disabled="busy || selected === null" @click="applyRotate">旋转 °</button>
+        </div>
+        <div class="grid-2">
+          <input v-model.number="scaleFactor" class="num" type="number" step="0.05" title="缩放比例" />
+          <button class="tiny" :disabled="busy || selected === null" @click="applyScale">缩放 ×</button>
+        </div>
+        <div class="chips">
+          <button class="tiny" :disabled="busy || selected === null" @click="duplicate">复制一份</button>
+          <button class="tiny" :disabled="busy || !connected" @click="addPlate">新增盘</button>
+        </div>
+
         <h2>预览</h2>
+        <div class="chips">
+          <button class="tiny" :class="{ active: previewMode === 'layer' }" :disabled="previewBusy || !connected" @click="showLayers">
+            层
+          </button>
+          <button class="tiny" :class="{ active: previewMode === 'seam' }" :disabled="previewBusy || !connected" @click="showSeam">
+            接缝
+          </button>
+          <button class="tiny" :class="{ active: previewMode === 'overhang' }" :disabled="previewBusy || !connected" @click="showOverhang">
+            悬垂
+          </button>
+          <button class="tiny" :disabled="previewMode === 'none'" @click="clearPreview">关闭</button>
+        </div>
         <label class="check">
           <input v-model="showTravel" type="checkbox" />
           显示空驶
         </label>
-        <button class="wide" :disabled="previewBusy || !connected" @click="loadPreview">
-          {{ previewBusy ? '读取中…' : '读取层预览' }}
-        </button>
         <div v-if="preview" class="slider">
           <input v-model.number="layerLimit" type="range" :min="1" :max="preview.layers.length" />
           <div class="muted small">
             显示 1 – {{ layerLimit }} / {{ preview.layers.length }} 层 ·
-            z = {{ preview.layers[Math.min(layerLimit, preview.layers.length) - 1]?.z.toFixed(2) }} mm
+            z = {{ currentLayerZ?.toFixed(2) }} mm
           </div>
         </div>
       </aside>
 
       <main class="scene">
-        <Viewport :bed="bed" :meshes="meshes" :layers="shownLayers" :show-travel="showTravel" />
-        <div v-if="busy || job" class="progress">
+        <Viewport
+          :bed="bed"
+          :meshes="meshes"
+          :layers="shownLayers"
+          :seam="seam"
+          :overhang="overhangFaces"
+          :show-travel="showTravel"
+        />
+        <div v-if="busy" class="progress">
           <div class="track"><div class="fill" :style="{ width: `${percent}%` }"></div></div>
           <span class="muted small">{{ phase || status || '准备中' }} · {{ percent.toFixed(0) }}%</span>
         </div>
@@ -344,8 +586,12 @@ onBeforeUnmount(() => closeEvents?.())
 
         <h2>状态</h2>
         <dl class="facts">
-          <dt>层预览</dt>
-          <dd>{{ preview ? `${preview.layer_count} 层` : '未读取' }}</dd>
+          <dt>对象</dt>
+          <dd>{{ state?.objects.length ?? 0 }} 个 / {{ plates.length || 1 }} 盘</dd>
+          <dt>预览</dt>
+          <dd>
+            {{ preview ? `${preview.layer_count} 层` : previewMode === 'seam' ? '接缝' : previewMode === 'overhang' ? '悬垂' : '未读取' }}
+          </dd>
           <dt>G-code</dt>
           <dd class="path">{{ gcodePath || '—' }}</dd>
           <dt>打印高度</dt>

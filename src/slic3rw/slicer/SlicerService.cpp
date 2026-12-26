@@ -316,8 +316,12 @@ json SlicerService::document_state(const json &)
         if (Slic3r::PresetBundle *bundle = Slic3r::GUI::wxGetApp().preset_bundle) {
             presets["printer"] = bundle->printers.get_selected_preset_name();
             presets["process"] = bundle->prints.get_selected_preset_name();
+            // One entry per extruder, and the extruders of a multi-material profile usually share
+            // the same filament; a picker wants each name once.
+            std::set<std::string> seen;
             for (const std::string &name : bundle->filament_presets)
-                presets["filaments"].push_back(name);
+                if (seen.insert(name).second)
+                    presets["filaments"].push_back(name);
         }
 
         const Slic3r::GUI::PartPlateList &plates = plater->get_partplate_list();
@@ -477,8 +481,10 @@ json SlicerService::object_transform(const json &p)
         }
         if (p.contains("scale") && p.at("scale").is_number())
             object->scale(p.at("scale").get<double>());
+        // Angles cross the wire in degrees, the unit a person reads off a dialog; libslic3r wants
+        // radians. Converting here keeps every client from having to remember.
         if (p.contains("rotate") && p.at("rotate").is_number())
-            object->rotate(p.at("rotate").get<double>(), Slic3r::Z);
+            object->rotate(p.at("rotate").get<double>() * M_PI / 180.0, Slic3r::Z);
 
         plater->update();
         return json{{"id", id}, {"bbox", bbox_to_json(object->bounding_box_exact())}};
@@ -652,10 +658,16 @@ json SlicerService::preset_list(const json &p)
         Slic3r::PresetBundle *bundle = require_presets();
         auto collect = [](const Slic3r::PresetCollection &collection) {
             json items = json::array();
-            for (const Slic3r::Preset &preset : collection.get_presets())
+            // The bundle carries the same preset name under several vendors; selection is by name,
+            // so listing it twice only makes the picker longer.
+            std::set<std::string> seen;
+            for (const Slic3r::Preset &preset : collection.get_presets()) {
+                if (!seen.insert(preset.name).second)
+                    continue;
                 items.push_back(json{{"name", preset.name},
                                      {"source", preset.is_system ? "system" : "user"},
                                      {"selected", preset.name == collection.get_selected_preset_name()}});
+            }
             return items;
         };
 

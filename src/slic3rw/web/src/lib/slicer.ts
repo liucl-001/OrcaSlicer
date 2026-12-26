@@ -163,6 +163,32 @@ export interface PresetItem {
 
 export type PresetLists = Record<'printer' | 'process' | 'filament', PresetItem[]>
 
+export interface SeamPoint {
+  x: number
+  y: number
+  z: number
+  layer_id: number
+  source: 'processor' | 'wall_start'
+}
+
+export interface SeamPreview {
+  points: SeamPoint[]
+  count: number
+}
+
+/** Overhanging facets per volume. The indices are facet ids inside that volume, so a caller that
+ *  wants them against the merged mesh has to offset them by the facets of the volumes before. */
+export interface OverhangPreview {
+  angle: number
+  faces: { object: number; volume: string; faces: number[] }[]
+}
+
+export interface PlateInfo {
+  plate: number
+  current: boolean
+  objects: number
+}
+
 export interface JobStatus {
   job: string
   state: 'idle' | 'queued' | 'running' | 'done' | 'failed' | 'cancelled'

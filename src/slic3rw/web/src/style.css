@@ -164,7 +164,7 @@ input[type='range'] {
 
 .body {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr) 280px;
+  grid-template-columns: 272px minmax(0, 1fr) 280px;
   /* The viewport is a canvas with no intrinsic height: without an explicit row the row collapses to
      zero and the 3D view renders into a 0×0 buffer that looks like a blank panel. */
   grid-template-rows: minmax(0, 1fr);
@@ -215,6 +215,33 @@ input[type='range'] {
   gap: 8px;
 }
 
+/* Transform controls: three coordinate boxes then one action, on a grid so the row cannot wrap into
+   an unreadable stack in the narrow side panel. */
+.grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.num {
+  width: 100%;
+  min-width: 0;
+  background: var(--bg-sunken);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 3px 6px;
+  color: var(--fg);
+  font-size: 12px;
+}
+
 .row .name {
   flex: 1;
   overflow: hidden;
@@ -225,6 +252,14 @@ input[type='range'] {
 .check {
   display: flex;
   align-items: center;
+  gap: 6px;
+  margin: 10px 0 4px;
+  clear: both;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 4px;
 }

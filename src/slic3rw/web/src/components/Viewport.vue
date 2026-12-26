@@ -8,13 +8,16 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import type { BBox, BedInfo, LayerPreview, MeshInfo } from '../lib/slicer'
-import { bedOutline, bedPlate, frameBox, layerPaths, meshGeometry } from '../lib/scene'
+import type { BBox, BedInfo, LayerPreview, MeshInfo, SeamPreview } from '../lib/slicer'
+import { bedOutline, bedPlate, frameBox, layerPaths, meshGeometry, overhangGeometry, seamPoints } from '../lib/scene'
 
 const props = defineProps<{
   bed: BedInfo | null
   meshes: MeshInfo[]
   layers: LayerPreview | null
+  seam: SeamPreview | null
+  /** Facet indices into each object's merged mesh, keyed by object id. */
+  overhang: Record<number, number[]> | null
   showTravel: boolean
 }>()
 
@@ -32,6 +35,7 @@ let resizeObserver: ResizeObserver | null = null
 const bedGroup = new THREE.Group()
 const objectGroup = new THREE.Group()
 const layerGroup = new THREE.Group()
+const markerGroup = new THREE.Group()
 const gridGroup = new THREE.Group()
 
 /** What the view is actually doing, published on the host element so it can be read from outside the
@@ -59,6 +63,10 @@ function publishDiagnostics() {
       }
     }),
     layers: layerGroup.children.length,
+    markers: markerGroup.children.map((child) => {
+      const geometry = (child as THREE.Mesh | THREE.Points).geometry as THREE.BufferGeometry
+      return { kind: child.type, vertices: geometry.getAttribute('position')?.count ?? 0 }
+    }),
   })
 }
 
@@ -126,6 +134,40 @@ function buildLayers(preview: LayerPreview | null, showTravel: boolean) {
     )
 }
 
+/** Seam markers and overhang facets ride in their own group so switching previews cannot leave a
+ *  stale overlay behind. */
+function buildMarkers(seam: SeamPreview | null, overhang: Record<number, number[]> | null, meshes: MeshInfo[]) {
+  disposeGroup(markerGroup)
+  if (seam && seam.points.length) {
+    markerGroup.add(
+      new THREE.Points(
+        seamPoints(seam),
+        new THREE.PointsMaterial({ color: 0xff6b6b, size: 4, sizeAttenuation: false }),
+      ),
+    )
+  }
+  if (!overhang) return
+  for (const mesh of meshes) {
+    const facets = overhang[mesh.id]
+    if (!facets?.length) continue
+    markerGroup.add(
+      new THREE.Mesh(
+        overhangGeometry(mesh, facets),
+        new THREE.MeshBasicMaterial({
+          color: 0xff4d4d,
+          side: THREE.DoubleSide,
+          // Overhang facets face downwards, so from a normal above-the-plate view they sit behind the
+          // object that owns them. Drawing them through the mesh is what makes the mark visible
+          // without asking the user to orbit underneath first.
+          depthTest: false,
+          transparent: true,
+          opacity: 0.9,
+        }),
+      ),
+    )
+  }
+}
+
 function fit() {
   if (!camera || !controls) return
   const bedBox: BBox = {
@@ -164,7 +206,7 @@ onMounted(() => {
   if (!host.value) return
   scene = new THREE.Scene()
   scene.background = new THREE.Color(0x14171c)
-  scene.add(bedGroup, objectGroup, layerGroup, gridGroup)
+  scene.add(bedGroup, objectGroup, layerGroup, markerGroup, gridGroup)
 
   scene.add(new THREE.AmbientLight(0xffffff, 1.2))
   const key = new THREE.DirectionalLight(0xffffff, 2.0)
@@ -215,6 +257,7 @@ onBeforeUnmount(() => {
   disposeGroup(bedGroup)
   disposeGroup(objectGroup)
   disposeGroup(layerGroup)
+  disposeGroup(markerGroup)
   renderer?.dispose()
   renderer?.domElement.remove()
   renderer = null
@@ -224,6 +267,10 @@ onBeforeUnmount(() => {
 watch(() => props.bed, (bed) => { buildBed(bed); buildGrid(bed); fit() }, { immediate: true })
 watch(() => props.meshes, (meshes) => { buildObjects(meshes); fit() }, { deep: false })
 watch(() => [props.layers, props.showTravel] as const, ([layers, travel]) => buildLayers(layers, travel))
+watch(
+  () => [props.seam, props.overhang, props.meshes] as const,
+  ([seam, overhang, meshes]) => buildMarkers(seam, overhang, meshes),
+)
 
 defineExpose({ fit })
 </script>
