@@ -1,3 +1,8 @@
+// Copyright (c) 2026 liucl
+// slic3rw is licensed under Mulan PSL v2.
+// You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+// See the LICENSE file in src/slic3rw for the full text.
+
 // A panel served by the shell itself, so the whole transport can be watched in a browser before any
 // slicer code exists: SSE frames arriving, a request going through the route table, and a refusal
 // when the panel reaches outside its namespace.
@@ -9,7 +14,7 @@
 #include <string>
 #include <thread>
 
-#include "webtransport/HttpServer.hpp"
+#include "slic3rw/HttpServer.hpp"
 
 namespace {
 
@@ -47,20 +52,20 @@ const char* kPage = R"HTML(<!doctype html>
   };
 
   api('/p/demo/api/ping').then(r => r.json().then(b => {
-    document.getElementById('owner').textContent = b.owner;
-    document.getElementById('ping').innerHTML = '<span class="ok">200</span> ' + b.subpath;
-    log('GET /p/demo/api/ping → 200 ' + b.subpath);
+    document.getElementById('owner').textContent = b.data.owner;
+    document.getElementById('ping').innerHTML = '<span class="ok">200</span> ' + b.data.subpath;
+    log('GET /p/demo/api/ping → 200 ' + b.data.subpath);
   }));
 
   // Same token, someone else's namespace: the route table must refuse this.
   api('/api/whoami').then(r => r.json().then(b => {
-    document.getElementById('bound').innerHTML = '<span class="bad">' + r.status + '</span> ' + b.error.message;
-    log('GET /api/whoami → ' + r.status + ' ' + b.error.message, 'bad');
+    document.getElementById('bound').innerHTML = '<span class="bad">' + r.status + '</span> ' + b.msg;
+    log('GET /api/whoami → ' + r.status + ' ' + b.msg, 'bad');
   }));
 
   document.getElementById('pingBtn').onclick = () =>
     api('/p/demo/api/ping', {method: 'POST', body: 'hello from the panel'})
-      .then(r => r.json().then(b => log('POST /p/demo/api/ping → ' + r.status + ' ' + b.echo)));
+      .then(r => r.json().then(b => log('POST /p/demo/api/ping → ' + r.status + ' ' + b.data.echo)));
 
   const events = new EventSource('/p/demo/events?token=' + token);
   events.addEventListener('tick', e => {
@@ -74,11 +79,14 @@ const char* kPage = R"HTML(<!doctype html>
 }  // namespace
 
 int main(int argc, char** argv) {
-    using namespace wt;
+    using namespace slic3rw;
 
     HttpServer shell;
     if (argc > 1)  // fixed port when a bookmark or an open tab must survive a restart
         shell.config_port(std::atoi(argv[1]));
+    // Optional workbench bundle root: the shell serves it at /, the way the real app serves web/dist.
+    if (argc > 2)
+        shell.set_web_root(argv[2]);
     std::string err;
     if (!shell.start(&err)) {
         std::printf("cannot start: %s\n", err.c_str());

@@ -1,6 +1,11 @@
+// Copyright (c) 2026 liucl
+// slic3rw is licensed under Mulan PSL v2.
+// You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+// See the LICENSE file in src/slic3rw for the full text.
+
 #pragma once
 
-// A client for the one service: used by the shell to reach a plugin process, by the CLI and by the
+// A client for the one service: used by the shell to reach pluginhost, by the CLI and by the
 // MCP layer. Also an SSE reader, so a consumer that is not a browser gets the same event stream.
 
 #include <atomic>
@@ -13,7 +18,7 @@ namespace httplib {
 class Client;
 }
 
-namespace wt {
+namespace slic3rw {
 
 class HttpClient {
 public:
@@ -55,4 +60,4 @@ private:
     std::unique_ptr<httplib::Client> cli_;
 };
 
-}  // namespace wt
+}  // namespace slic3rw

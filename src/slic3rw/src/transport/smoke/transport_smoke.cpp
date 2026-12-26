@@ -1,3 +1,8 @@
+// Copyright (c) 2026 liucl
+// slic3rw is licensed under Mulan PSL v2.
+// You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+// See the LICENSE file in src/slic3rw for the full text.
+
 // Ownership is the whole security model, so it gets asserted rather than eyeballed: every refusal
 // below is a case where one part of the program would otherwise be able to reach another's routes.
 
@@ -7,8 +12,8 @@
 #include <string>
 #include <thread>
 
-#include "webtransport/HttpClient.hpp"
-#include "webtransport/HttpServer.hpp"
+#include "slic3rw/HttpClient.hpp"
+#include "slic3rw/HttpServer.hpp"
 
 namespace {
 
@@ -33,7 +38,7 @@ std::string json_field(const std::string& body, const std::string& key) {
 }  // namespace
 
 int main() {
-    using namespace wt;
+    using namespace slic3rw;
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // progress must survive a hang
 
     HttpServer shell;
@@ -150,7 +155,7 @@ int main() {
               "alpha cannot subscribe to beta's topics");
     }
 
-    std::printf("proxy to a plugin process\n");
+    std::printf("proxy to pluginhost\n");
     {
         // Same topology as the real thing: the plugin is its own service on its own port, with its
         // own token, and holds the same route rules.

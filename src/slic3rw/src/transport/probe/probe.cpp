@@ -1,3 +1,8 @@
+// Copyright (c) 2026 liucl
+// slic3rw is licensed under Mulan PSL v2.
+// You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+// See the LICENSE file in src/slic3rw for the full text.
+
 // Scratch probe: confirm the three cpp-httplib behaviours the transport depends on, in this exact
 // toolchain, before anything is built on top of them.
 //   1. a catch-all route can be registered and reached (we route ourselves, the library only listens)

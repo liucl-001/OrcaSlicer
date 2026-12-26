@@ -1,3 +1,8 @@
+// Copyright (c) 2026 liucl
+// slic3rw is licensed under Mulan PSL v2.
+// You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+// See the LICENSE file in src/slic3rw for the full text.
+
 #pragma once
 
 // Route ownership. The only door a handler can be registered through is mount(), and mount()
@@ -14,7 +19,7 @@
 
 #include <httplib.h>
 
-namespace wt {
+namespace slic3rw {
 
 inline constexpr const char* kCoreOwner = "core";
 
@@ -71,4 +76,4 @@ private:
 // Normalises a declared prefix: no trailing slash (except "/"), no empty segments.
 std::string normalize_prefix(const std::string& prefix);
 
-}  // namespace wt
+}  // namespace slic3rw

@@ -1,11 +1,16 @@
-#include "webtransport/HttpClient.hpp"
+// Copyright (c) 2026 liucl
+// slic3rw is licensed under Mulan PSL v2.
+// You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+// See the LICENSE file in src/slic3rw for the full text.
+
+#include "slic3rw/HttpClient.hpp"
 
 #include <chrono>
 #include <cstdio>
 
 #include <httplib.h>
 
-namespace wt {
+namespace slic3rw {
 namespace {
 
 // httplib percent-encodes values itself, so this only has to be safe for the key side.
@@ -141,4 +146,4 @@ void HttpClient::SseReader::run(std::string path, EventFn on_event) {
     });
 }
 
-}  // namespace wt
+}  // namespace slic3rw

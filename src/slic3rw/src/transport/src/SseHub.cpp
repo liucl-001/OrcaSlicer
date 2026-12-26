@@ -1,8 +1,13 @@
-#include "webtransport/SseHub.hpp"
+// Copyright (c) 2026 liucl
+// slic3rw is licensed under Mulan PSL v2.
+// You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+// See the LICENSE file in src/slic3rw for the full text.
+
+#include "slic3rw/SseHub.hpp"
 
 #include <algorithm>
 
-namespace wt {
+namespace slic3rw {
 namespace {
 
 bool starts_with(const std::string& s, const std::string& head) {
@@ -151,4 +156,4 @@ size_t SseHub::subscriber_count() const {
     return n;
 }
 
-}  // namespace wt
+}  // namespace slic3rw

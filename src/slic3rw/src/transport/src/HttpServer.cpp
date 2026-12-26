@@ -1,15 +1,22 @@
-#include "webtransport/HttpServer.hpp"
+// Copyright (c) 2026 liucl
+// slic3rw is licensed under Mulan PSL v2.
+// You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+// See the LICENSE file in src/slic3rw for the full text.
+
+#include "slic3rw/HttpServer.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <random>
 #include <thread>
 
 #include <httplib.h>
 
-namespace wt {
+namespace slic3rw {
 namespace {
 
 std::string to_lower(std::string s) {
@@ -98,14 +105,101 @@ std::string HttpServer::base_url() const {
 
 void HttpServer::fail(httplib::Response& res, int status, std::string message) {
     res.status = status;
-    res.set_content("{\"error\":{\"code\":" + std::to_string(status) + ",\"message\":\"" +
-                        json_escape(message) + "\"}}",
-                    "application/json");
+    res.set_content("{\"code\":" + std::to_string(status) + ",\"msg\":\"" + json_escape(message) +
+                        "\",\"data\":{},\"request_id\":\"\"}",
+                    "application/json; charset=utf-8");
 }
 
-void HttpServer::ok_json(httplib::Response& res, std::string body) {
+void HttpServer::ok_json(httplib::Response& res, std::string data_json) {
     res.status = 200;
-    res.set_content(std::move(body), "application/json");
+    if (data_json.empty())
+        data_json = "{}";
+    res.set_content("{\"code\":0,\"msg\":\"ok\",\"data\":" + data_json + ",\"request_id\":\"\"}",
+                    "application/json; charset=utf-8");
+}
+
+void HttpServer::set_web_root(std::string dir) {
+    std::lock_guard lock(web_mu_);
+    web_root_ = std::move(dir);
+}
+
+namespace {
+
+const char* mime_of(const std::string& ext) {
+    if (ext == ".html")
+        return "text/html; charset=utf-8";
+    if (ext == ".js" || ext == ".mjs")
+        return "application/javascript; charset=utf-8";
+    if (ext == ".css")
+        return "text/css; charset=utf-8";
+    if (ext == ".json")
+        return "application/json; charset=utf-8";
+    if (ext == ".svg")
+        return "image/svg+xml";
+    if (ext == ".png")
+        return "image/png";
+    if (ext == ".jpg" || ext == ".jpeg")
+        return "image/jpeg";
+    if (ext == ".webp")
+        return "image/webp";
+    if (ext == ".ico")
+        return "image/x-icon";
+    if (ext == ".woff2")
+        return "font/woff2";
+    if (ext == ".wasm")
+        return "application/wasm";
+    return "application/octet-stream";
+}
+
+// Everything the service itself answers lives under these roots; the rest of the URL space belongs
+// to the workbench bundle.
+bool is_service_path(const std::string& path) {
+    return path == "/api" || path.rfind("/api/", 0) == 0 || path == "/p" || path.rfind("/p/", 0) == 0 ||
+           path == "/mcp";
+}
+
+}  // namespace
+
+bool HttpServer::serve_static(const httplib::Request& req, httplib::Response& res) {
+    std::string root;
+    {
+        std::lock_guard lock(web_mu_);
+        root = web_root_;
+    }
+    if (root.empty() || (req.method != "GET" && req.method != "HEAD"))
+        return false;
+
+    std::string rel = req.path == "/" ? std::string("index.html") : req.path.substr(1);
+    if (rel.find("..") != std::string::npos || rel.empty())
+        return false;
+    const std::filesystem::path base(root);
+    std::filesystem::path file = base / rel;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(file, ec)) {
+        // A route-less path with an extension is a genuine miss; one without is the SPA's own
+        // client-side route and gets index.html.
+        if (rel.rfind('.') != std::string::npos) {
+            fail(res, 404, "no such asset: " + rel);
+            return true;
+        }
+        file = base / "index.html";
+        if (!std::filesystem::is_regular_file(file, ec))
+            return false;
+    }
+    // A symlink or a crafted path must not escape the bundle.
+    const std::filesystem::path canon = std::filesystem::weakly_canonical(file, ec);
+    const std::filesystem::path base_canon = std::filesystem::weakly_canonical(base, ec);
+    if (ec || canon.string().rfind(base_canon.string(), 0) != 0)
+        return false;
+
+    std::ifstream in(file, std::ios::binary);
+    if (!in)
+        return false;
+    std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    res.status = 200;
+    res.set_header("Cache-Control", "no-cache");
+    res.set_content(std::move(body), mime_of(file.extension().string()));
+    return true;
 }
 
 std::string HttpServer::issue_token(const std::string& owner_id) {
@@ -135,7 +229,14 @@ std::string HttpServer::extract_token(const httplib::Request& req) {
     const std::string auth = req.get_header_value("Authorization");
     if (auth.rfind("Bearer ", 0) == 0)
         return auth.substr(7);
-    return req.get_header_value("X-Xyz-Token");
+    token = req.get_header_value("X-Xyz-Token");
+    if (!token.empty())
+        return token;
+    // The desktop shell puts the session token in the last space-separated segment of the webview's
+    // User-Agent, so a page that never learns about tokens still authenticates every request.
+    const std::string ua = req.get_header_value("User-Agent");
+    const size_t sp = ua.find_last_of(' ');
+    return sp == std::string::npos ? std::string{} : ua.substr(sp + 1);
 }
 
 bool HttpServer::start(std::string* error) {
@@ -146,8 +247,13 @@ bool HttpServer::start(std::string* error) {
     server_->set_read_timeout(30, 0);
     server_->set_write_timeout(30, 0);
 
-    // Refuse unknown callers and unknown paths before a body is read.
+    // Refuse unknown callers and unknown paths before a body is read. The workbench bundle is the
+    // one exception: its files carry no token because a page cannot set one on itself, which is
+    // fine while the service only listens on loopback. Every /api, /p and /mcp call still needs a
+    // token that owns the route.
     server_->set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
+        if (!is_service_path(req.path) && serve_static(req, res))
+            return httplib::Server::HandlerResponse::Handled;
         if (owner_of(extract_token(req)).empty()) {
             fail(res, 401, "missing or unknown token");
             return httplib::Server::HandlerResponse::Handled;
@@ -383,4 +489,4 @@ void HttpServer::handle_proxy(const httplib::Request& req, httplib::Response& re
     res.set_content(upstream->body, ctype.empty() ? "application/json" : ctype);
 }
 
-}  // namespace wt
+}  // namespace slic3rw

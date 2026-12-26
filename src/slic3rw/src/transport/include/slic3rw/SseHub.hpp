@@ -1,7 +1,12 @@
+// Copyright (c) 2026 liucl
+// slic3rw is licensed under Mulan PSL v2.
+// You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+// See the LICENSE file in src/slic3rw for the full text.
+
 #pragma once
 
 // One event bus for the whole program. Panels and the workbench read frames over SSE; the shell and
-// plugin processes publish into it. Publishing is coalesced on a short tick so a hot topic cannot
+// plugins publish into it. Publishing is coalesced on a short tick so a hot topic cannot
 // saturate the single connection a browser gives us.
 
 #include <chrono>
@@ -13,7 +18,7 @@
 #include <thread>
 #include <vector>
 
-namespace wt {
+namespace slic3rw {
 
 struct SseFrame {
     std::string event;
@@ -72,4 +77,4 @@ private:
     std::thread ticker_;
 };
 
-}  // namespace wt
+}  // namespace slic3rw
