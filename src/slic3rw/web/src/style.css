@@ -1,25 +1,22 @@
-/* Theme comes from the host as a data attribute; every colour is a variable so the light theme is
-   one block, not a per-component override. */
-:root {
-  --bg: #1d1f23;
-  --bg-raised: #262a30;
-  --line: #34393f;
-  --fg: #e6e8eb;
-  --fg-dim: #9aa2ad;
-  --accent: #3b8eea;
-  --danger: #d9534f;
-  color-scheme: dark;
-}
+/* Copyright (c) 2026 liucl
+   slic3rw is licensed under Mulan PSL v2.
+   You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+   See the LICENSE file in src/slic3rw for the full text. */
 
-[data-theme='light'] {
-  --bg: #f5f6f8;
-  --bg-raised: #ffffff;
-  --line: #d9dde3;
-  --fg: #1f2328;
-  --fg-dim: #69707a;
-  --accent: #1f6fd0;
-  --danger: #c9302c;
-  color-scheme: light;
+/* One theme block, every colour a variable. The workbench is a tool, not a landing page: flat
+   surfaces, dense type, no shadows competing with the 3D view. */
+:root {
+  --bg: #14171c;
+  --bg-raised: #1c2027;
+  --bg-sunken: #101318;
+  --line: #2a2f38;
+  --fg: #e7eaee;
+  --fg-dim: #9099a5;
+  --accent: #3b8eea;
+  --accent-fg: #ffffff;
+  --danger: #e0574f;
+  --ok: #43b581;
+  color-scheme: dark;
 }
 
 * {
@@ -36,134 +33,282 @@ body,
 body {
   background: var(--bg);
   color: var(--fg);
-  font: 14px/1.5 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', system-ui, sans-serif;
-  /* A desktop app does not select text by accident; panels opt back in where it makes sense. */
-  user-select: none;
+  font: 13px/1.45 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
   overflow: hidden;
 }
 
-.shell {
+button,
+select,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 5px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+button.ghost {
+  background: transparent;
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+button.wide {
+  width: 100%;
+  margin-top: 6px;
+}
+
+button.tiny {
+  padding: 1px 6px;
+  font-size: 11px;
+}
+
+select {
+  background: var(--bg-sunken);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 4px 8px;
+  max-width: 220px;
+}
+
+input[type='range'] {
+  width: 100%;
+}
+
+.pathInput {
+  width: 100%;
+  background: var(--bg-sunken);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-family: Consolas, ui-monospace, monospace;
+  font-size: 11px;
+}
+
+.pathInput:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.workbench {
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .bar {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 34px;
-  padding: 0 12px;
+  gap: 16px;
+  padding: 8px 14px;
   border-bottom: 1px solid var(--line);
   background: var(--bg-raised);
+  min-width: 0;
 }
 
 .brand {
-  font-weight: 600;
-  letter-spacing: 0.2px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
 }
 
-.pill {
-  padding: 1px 8px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  color: var(--fg-dim);
-  font-size: 12px;
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  align-self: center;
 }
 
-.pill.error {
-  color: var(--danger);
-  border-color: var(--danger);
+.dot.on {
+  background: var(--ok);
 }
 
-.page {
+.presets {
+  display: flex;
+  gap: 8px;
   flex: 1;
-  overflow: auto;
-  padding: 18px 20px;
+  min-width: 0;
 }
 
-.panel h1 {
-  margin: 0 0 14px;
-  font-size: 16px;
-  font-weight: 600;
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+  flex: none;
+}
+
+.body {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr) 280px;
+  /* The viewport is a canvas with no intrinsic height: without an explicit row the row collapses to
+     zero and the 3D view renders into a 0×0 buffer that looks like a blank panel. */
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+
+.panel {
+  background: var(--bg-raised);
+  border-right: 1px solid var(--line);
+  padding: 10px 12px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
+}
+
+.panel.right {
+  border-right: none;
+  border-left: 1px solid var(--line);
+}
+
+.panel h2 {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-dim);
+  margin: 14px 0 6px;
+}
+
+.panel h2:first-child {
+  margin-top: 0;
+}
+
+.objects {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.objects li {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
 }
 
 .row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 10px;
-  min-height: 26px;
+  gap: 8px;
 }
 
-.label {
-  width: 84px;
-  color: var(--fg-dim);
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-}
-
-.value {
-  font-variant-numeric: tabular-nums;
-  user-select: text;
-}
-
-.btn {
-  padding: 5px 14px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: var(--bg-raised);
-  color: var(--fg);
-  font: inherit;
-  cursor: pointer;
-}
-
-.btn:hover {
-  border-color: var(--accent);
-}
-
-.btn.primary {
-  border-color: var(--accent);
-  color: #fff;
-  background: var(--accent);
-}
-
-.input {
+.row .name {
   flex: 1;
-  max-width: 280px;
-  padding: 5px 8px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: var(--bg);
-  color: var(--fg);
-  font: inherit;
-}
-
-.input:focus {
-  outline: none;
-  border-color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .check {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
-  cursor: pointer;
+  margin-bottom: 4px;
+}
+
+.slider {
+  margin-top: 10px;
+}
+
+.scene {
+  position: relative;
+  min-width: 0;
+  background: var(--bg-sunken);
+}
+
+.progress {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  background: rgba(20, 23, 28, 0.86);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.track {
+  height: 4px;
+  background: var(--line);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 120ms linear;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  gap: 4px 8px;
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--fg-dim);
+}
+
+.facts dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.facts .path {
+  font-family: Consolas, ui-monospace, monospace;
+  font-size: 11px;
+  word-break: break-all;
 }
 
 .log {
-  margin: 14px 0 0;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg-raised);
-  color: var(--fg-dim);
-  font: 12px/1.6 'Cascadia Mono', Consolas, monospace;
   list-style: none;
-  user-select: text;
+  margin: 0;
+  padding: 0;
+  font-family: Consolas, ui-monospace, monospace;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+
+.log li {
+  padding: 1px 0;
+  word-break: break-all;
 }
 
 .muted {
   color: var(--fg-dim);
+}
+
+.small {
+  font-size: 11px;
+}
+
+.error {
+  color: var(--danger);
+  margin-top: 10px;
 }

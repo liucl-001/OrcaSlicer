@@ -1,0 +1,247 @@
+<!-- Copyright (c) 2026 liucl
+     slic3rw is licensed under Mulan PSL v2.
+     You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+     See the LICENSE file in src/slic3rw for the full text. -->
+<script setup lang="ts">
+// The 3D view. It draws the bed, the objects and the layer paths the service returned, in the
+// service's own coordinates — no scaling, no re-centring, no second opinion about where a part is.
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import * as THREE from 'three'
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import type { BBox, BedInfo, LayerPreview, MeshInfo } from '../lib/slicer'
+import { bedOutline, bedPlate, frameBox, layerPaths, meshGeometry } from '../lib/scene'
+
+const props = defineProps<{
+  bed: BedInfo | null
+  meshes: MeshInfo[]
+  layers: LayerPreview | null
+  showTravel: boolean
+}>()
+
+const host = ref<HTMLDivElement | null>(null)
+
+let renderer: THREE.WebGLRenderer | null = null
+let scene: THREE.Scene | null = null
+let camera: THREE.PerspectiveCamera | null = null
+let controls: OrbitControls | null = null
+let frame = 0
+let frames = 0
+let lastError = ''
+let resizeObserver: ResizeObserver | null = null
+
+const bedGroup = new THREE.Group()
+const objectGroup = new THREE.Group()
+const layerGroup = new THREE.Group()
+const gridGroup = new THREE.Group()
+
+/** What the view is actually doing, published on the host element so it can be read from outside the
+ *  page's module context (the DOM is visible to tooling, the component's own variables are not). */
+function publishDiagnostics() {
+  if (!host.value) return
+  const round = (v: number) => Math.round(v * 10) / 10
+  host.value.dataset.viewer = JSON.stringify({
+    frames,
+    error: lastError,
+    camera: camera ? [round(camera.position.x), round(camera.position.y), round(camera.position.z)] : null,
+    target: controls ? [round(controls.target.x), round(controls.target.y), round(controls.target.z)] : null,
+    near: camera ? camera.near : null,
+    far: camera ? camera.far : null,
+    bed: bedGroup.children.length,
+    objects: objectGroup.children.map((child) => {
+      const mesh = child as THREE.Mesh
+      const attribute = mesh.geometry?.getAttribute('position')
+      mesh.geometry?.computeBoundingBox()
+      const box = mesh.geometry?.boundingBox
+      return {
+        vertices: attribute ? attribute.count : -1,
+        min: box ? [round(box.min.x), round(box.min.y), round(box.min.z)] : null,
+        max: box ? [round(box.max.x), round(box.max.y), round(box.max.z)] : null,
+      }
+    }),
+    layers: layerGroup.children.length,
+  })
+}
+
+function disposeGroup(group: THREE.Group) {
+  for (const child of [...group.children]) {
+    group.remove(child)
+    const mesh = child as THREE.Mesh | THREE.LineSegments
+    mesh.geometry?.dispose()
+    const material = mesh.material as THREE.Material | THREE.Material[] | undefined
+    if (Array.isArray(material)) material.forEach((m) => m.dispose())
+    else material?.dispose()
+  }
+}
+
+/** The floor is centred on the plate and only a bit larger than it, so the grid reads as the floor
+ *  the plate sits on rather than as a second, competing coordinate system off to one side. */
+function buildGrid(bed: BedInfo | null) {
+  disposeGroup(gridGroup)
+  const width = bed ? bed.shape.reduce((m, p) => Math.max(m, p[0]), 0) : 200
+  const depth = bed ? bed.shape.reduce((m, p) => Math.max(m, p[1]), 0) : 200
+  const span = Math.max(width, depth) * 1.8
+  const grid = new THREE.GridHelper(span, Math.round(span / 10), 0x353b45, 0x20242b)
+  grid.rotation.x = Math.PI / 2
+  grid.position.set(width / 2, depth / 2, -0.4)
+  gridGroup.add(grid)
+}
+
+function buildBed(bed: BedInfo | null) {
+  disposeGroup(bedGroup)
+  if (!bed) return
+  const surface = new THREE.Mesh(
+    bedPlate(bed),
+    new THREE.MeshStandardMaterial({ color: 0x39465c, metalness: 0.05, roughness: 0.95, side: THREE.DoubleSide }),
+  )
+  surface.position.z = -0.2
+  bedGroup.add(surface)
+  bedGroup.add(new THREE.Line(bedOutline(bed), new THREE.LineBasicMaterial({ color: 0x8aa6cc })))
+}
+
+function buildObjects(meshes: MeshInfo[]) {
+  disposeGroup(objectGroup)
+  for (const mesh of meshes) {
+    const geometry = meshGeometry(mesh)
+    const material = new THREE.MeshStandardMaterial({
+      color: 0xf0a23c,
+      metalness: 0.05,
+      roughness: 0.65,
+      flatShading: true,
+    })
+    const object = new THREE.Mesh(geometry, material)
+    object.name = `object-${mesh.id}`
+    objectGroup.add(object)
+  }
+}
+
+function buildLayers(preview: LayerPreview | null, showTravel: boolean) {
+  disposeGroup(layerGroup)
+  if (!preview) return
+  const paths = layerPaths(preview)
+  layerGroup.add(new THREE.LineSegments(paths.extrusion, new THREE.LineBasicMaterial({ color: 0x54c1ff })))
+  layerGroup.add(new THREE.LineSegments(paths.support, new THREE.LineBasicMaterial({ color: 0x9b7bff })))
+  if (showTravel)
+    layerGroup.add(
+      new THREE.LineSegments(paths.travel, new THREE.LineBasicMaterial({ color: 0x4a4a4a, transparent: true, opacity: 0.5 })),
+    )
+}
+
+function fit() {
+  if (!camera || !controls) return
+  const bedBox: BBox = {
+    min: [0, 0, 0],
+    max: [
+      props.bed?.shape.reduce((m, p) => Math.max(m, p[0]), 0) ?? 200,
+      props.bed?.shape.reduce((m, p) => Math.max(m, p[1]), 0) ?? 200,
+      0,
+    ],
+  }
+  // Frame the plate, not the parts and not the full build volume: a slicer opens looking at the
+  // whole bed, and framing the tallest possible print would shrink the plate to a stamp.
+  const framed = frameBox(bedBox, camera.fov, camera.aspect)
+  // Aim slightly above the surface so the bed sits low in the view and there is room for the model.
+  const lift = (props.bed?.printable_height ?? 200) * 0.12
+  camera.position.copy(framed.position)
+  camera.position.z += lift
+  camera.near = framed.near
+  camera.far = framed.far
+  camera.updateProjectionMatrix()
+  controls.target.copy(framed.target)
+  controls.target.z += lift
+  controls.update()
+}
+
+function resize() {  if (!renderer || !camera || !host.value) return
+  const width = host.value.clientWidth
+  const height = host.value.clientHeight
+  if (width === 0 || height === 0) return
+  renderer.setSize(width, height, false)
+  camera.aspect = width / height
+  camera.updateProjectionMatrix()
+}
+
+onMounted(() => {
+  if (!host.value) return
+  scene = new THREE.Scene()
+  scene.background = new THREE.Color(0x14171c)
+  scene.add(bedGroup, objectGroup, layerGroup, gridGroup)
+
+  scene.add(new THREE.AmbientLight(0xffffff, 1.2))
+  const key = new THREE.DirectionalLight(0xffffff, 2.0)
+  key.position.set(120, -160, 220)
+  scene.add(key)
+  const fill = new THREE.DirectionalLight(0x88aaff, 0.8)
+  fill.position.set(-160, 120, 80)
+  scene.add(fill)
+
+  camera = new THREE.PerspectiveCamera(45, 1, 0.5, 5000)
+  // The slicer's world is Z-up, and three.js defaults to Y-up. Setting it here, before the controls
+  // are constructed, is what keeps the plate flat and the orbit behaving like a slicer instead of a
+  // wall the model is stuck to.
+  camera.up.set(0, 0, 1)
+  renderer = new THREE.WebGLRenderer({ antialias: true })
+  renderer.setPixelRatio(window.devicePixelRatio)
+  host.value.appendChild(renderer.domElement)
+
+  controls = new OrbitControls(camera, renderer.domElement)
+  controls.enableDamping = true
+  controls.dampingFactor = 0.08
+
+  resizeObserver = new ResizeObserver(resize)
+  resizeObserver.observe(host.value)
+  resize()
+  fit()
+
+  const loop = () => {
+    frame = requestAnimationFrame(loop)
+    controls?.update()
+    if (renderer && scene && camera) {
+      try {
+        renderer.render(scene, camera)
+      } catch (e) {
+        lastError = String((e as Error)?.message ?? e)
+      }
+    }
+    frames++
+    if (frames % 30 === 0) publishDiagnostics()
+  }
+  loop()
+})
+
+onBeforeUnmount(() => {
+  cancelAnimationFrame(frame)
+  resizeObserver?.disconnect()
+  controls?.dispose()
+  disposeGroup(bedGroup)
+  disposeGroup(objectGroup)
+  disposeGroup(layerGroup)
+  renderer?.dispose()
+  renderer?.domElement.remove()
+  renderer = null
+  scene = null
+})
+
+watch(() => props.bed, (bed) => { buildBed(bed); buildGrid(bed); fit() }, { immediate: true })
+watch(() => props.meshes, (meshes) => { buildObjects(meshes); fit() }, { deep: false })
+watch(() => [props.layers, props.showTravel] as const, ([layers, travel]) => buildLayers(layers, travel))
+
+defineExpose({ fit })
+</script>
+
+<template>
+  <div ref="host" class="viewport"></div>
+</template>
+
+<style scoped>
+.viewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.viewport :deep(canvas) {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+</style>

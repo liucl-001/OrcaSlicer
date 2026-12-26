@@ -56,6 +56,8 @@ void trace(const char *what)
     }
 }
 
+void trace(const std::string &what) { trace(what.c_str()); }
+
 struct BootTrace
 {
     BootTrace() { trace("boot: before wxEntry"); }
@@ -157,6 +159,13 @@ public:
         if (this->mainframe != nullptr)
             this->mainframe->Hide();
 
+        // A windowless wx application leaves its main loop the moment it runs out of work, which for
+        // this process means right after the first request is answered: the client then sees the
+        // connection reset and the service is gone. The frame still exists (hidden), so keeping the
+        // loop alive is a matter of not letting wx treat the absence of a visible frame as "quit".
+        SetExitOnFrameDelete(false);
+        trace(std::string("oninit: mainframe ") + (this->mainframe != nullptr ? "present" : "absent"));
+
         unsigned short port = 0;
         if (const std::string value = env_or("SLIC3RW_PORT", "0"); !value.empty())
             port = (unsigned short) std::atoi(value.c_str());
@@ -180,8 +189,17 @@ public:
         return true;
     }
 
+    int OnRun() override
+    {
+        trace("onrun: enter");
+        const int code = Slic3r::GUI::GUI_App::OnRun();
+        trace("onrun: returned " + std::to_string(code));
+        return code;
+    }
+
     int OnExit() override
     {
+        trace("onexit: enter");
         if (m_service)
             m_service->shutdown();
         if (m_server)

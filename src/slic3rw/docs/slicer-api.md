@@ -50,11 +50,12 @@ There are two kinds of methods, and mixing them is how a client ends up implemen
 | `plate.select` | `{plate}` | `{}` |
 | `object.add_file` | `{plate, path, format?}` | `{objects:[…]}` |
 | `object.add_mesh` | `{plate, upload, name}` | `{objects:[…]}` |
-| `object.remove` | `{plate, ids:[…]}` | `{}` |
-| `object.duplicate` | `{plate, id, count}` | `{ids:[…], objects}` |
+| `object.remove` | `{id}` | `{removed, objects}` |
+| `object.duplicate` | `{id, count?}` | `{ids:[…], objects}` |
 | `object.transform` | `{plate, id, translate?, rotate?, scale?}` | `{object}` |
 | `object.arrange` | `{plate}` | `{started:true}`, then the `arrange.done` event |
 | `object.info` | `{plate, id}` | `{bbox, volume, facets, warnings:[…]}` |
+| `object.mesh` | `{id}` | `{id, name, vertices:[…], indices:[…], parts:[…], bbox}` |
 | `object.set_face_paint` | `{plate, id, kind:"support"\|"seam", faces}` | `{}` |
 | `object.boolean` | `{plate, id, tool, op:"union"\|"difference"\|"intersection"}` | `{object}` |
 
@@ -81,9 +82,9 @@ library are a different product and are not part of this contract.**
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `preset.list` | `{kind:"printer"\|"filament"\|"process"}` | `{items:[{name, source:"system"\|"user", id}]}` |
+| `preset.list` | `{kind:"all"\|"printer"\|"filament"\|"process"}` | `{printer:[{name, id}], process:[…], filament:[…]}`, only the requested keys |
 | `preset.get` | `{kind, id}` | `{config:{…}}` |
-| `preset.set` | `{plate, kind, id}` | `{ok:true}` |
+| `preset.set` | `{printer?, process?, filament?}` | `{ok:true}` |
 | `preset.save` | `{kind, id, config, name?}` | `{id}` |
 | `config.get` | `{plate, scope:"plate"\|"object", id?}` | `{config:{…}}` |
 | `config.set` | `{plate, scope, id?, config}` | `{config:{…}}` |
@@ -97,8 +98,16 @@ Presets include the user's own directory, so a plate configured in the GUI opens
 | `supports.preview` | `{plate}` | `{volumes:[{object, role:"enforcer"\|"blocker", vertices, triangles}], painted:[…], result:{sliced, segments, bbox}}` |
 | `overhang.preview` | `{plate, angle?}` | `{angle, faces:[{object, volume, faces:[…]}]}` |
 | `seam.preview` | `{plate}` | `{points:[{x, y, z, layer_id, source:"processor"\|"wall_start"}], count}` |
-| `layer.preview` | `{plate, from, to, mode:"extrusion"\|"travel"\|"both"}` | `{layers:[{index, layer_id, z, moves:[{x, y, type, role, support}]}], layer_count, from, to}` |
+| `layer.preview` | `{plate, from, to, mode:"extrusion"\|"travel"\|"both"}` | `{layers:[{index, layer_id, z, extrusion?, support?, travel?}], layer_count, from, to}` |
 | `estimate` | `{plate}` | `{time_s, filament_mm, filament_g, cost?}` |
+| `plate.bed` | `{plate?}` | `{plate, shape:[[x,y],…], printable_height, origin:[x,y,z]}` |
+
+`layer.preview` sends **segments as flat numbers**, four per segment (`x1,y1,x2,y2`), one array per
+category. A move in the processor's data carries only where it ends, so the service pairs it with the
+previous point of the same layer and sends the pair; a viewer that had to remember the previous point
+per category would be re-deriving the geometry every time the slider moves. Coordinates are rounded to
+0.001 mm, which is finer than the machine and cuts the payload by about a quarter. The arrays go
+straight into a `Float32BufferAttribute` with the layer's `z`, so the client does no per-point work.
 
 These return meshes and paths in the same coordinate space the slicer slices in, so the studio's Three.js
 scene draws them without transforming anything. Large results may be compressed; the rule is only that
@@ -126,7 +135,7 @@ sits on the plate.
 | `slice.start` | `{plates:[…], export?:{dir, name}}` | `{job}` |
 | `job.status` | `{job}` | `{state:"queued"\|"running"\|"done"\|"failed"\|"cancelled", phase, percent, layer?}` |
 | `job.cancel` | `{job}` | `{}` |
-| `job.result` | `{job}` | `{gcode_path, statistics, warnings}` |
+| `job.result` | `{job}` | `{job, result:{files:[{path, plate, size}]}}` |
 
 `slice.start` returns immediately. Progress arrives as `slice_progress` events (`{job, phase, percent,
 layer}`) — the same phases the GUI shows, so the studio can render the same progress bar and the same

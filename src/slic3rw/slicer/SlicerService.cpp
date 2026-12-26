@@ -211,12 +211,14 @@ json SlicerService::call(const std::string &method, const json &params)
     if (method == "plate.list")          return plate_list(p);
     if (method == "plate.select")        return plate_select(p);
     if (method == "plate.add")           return plate_add(p);
+    if (method == "plate.bed")           return plate_bed(p);
     if (method == "object.add_file")     return object_add_file(p);
     if (method == "object.remove")       return object_remove(p);
     if (method == "object.duplicate")    return object_duplicate(p);
     if (method == "object.transform")    return object_transform(p);
     if (method == "object.arrange")      return object_arrange(p);
     if (method == "object.info")         return object_info(p);
+    if (method == "object.mesh")         return object_mesh(p);
     if (method == "preset.list")         return preset_list(p);
     if (method == "preset.set")          return preset_set(p);
     if (method == "config.get")          return config_get(p);
@@ -542,6 +544,106 @@ json SlicerService::object_info(const json &p)
 }
 
 // ------------------------------------------------------------------ preset
+
+json SlicerService::plate_bed(const json &p)
+{
+    const int wanted = p.value("plate", 0);
+
+    return run_on_main([wanted]() -> json {
+        Slic3r::GUI::Plater        *plater = require_plater();
+        Slic3r::GUI::PartPlateList &plates = plater->get_partplate_list();
+        const int                   index  = wanted > 0 ? wanted - 1 : plates.get_curr_plate_index();
+        Slic3r::GUI::PartPlate     *plate  = plates.get_plate(index);
+        if (plate == nullptr)
+            throw RpcError(-32002, "plate " + std::to_string(index + 1) + " does not exist");
+
+        // The bed outline the slicer itself uses: the polygon the plate was set up with, plus the
+        // printable height from its own config. The viewport draws exactly this, never a guess.
+        json shape = json::array();
+        for (const Slic3r::Vec2d &point : plate->get_shape())
+            shape.push_back(json{point.x(), point.y()});
+
+        // The plate's own config carries the bed but not the machine height, which lives in the
+        // printer preset; the merged full config is where both are already resolved. printable_height
+        // is a float option but full_config() may hold it as an int, so read it through the generic
+        // serialise path rather than assuming one concrete type.
+        double height = 0.0;
+        if (Slic3r::PresetBundle *bundle = require_presets()) {
+            const Slic3r::DynamicPrintConfig &full = bundle->full_config();
+            if (const Slic3r::ConfigOption *option = full.option("printable_height"))
+                height = option->serialize().empty() ? 0.0 : std::atof(option->serialize().c_str());
+        }
+        const Slic3r::Vec3d origin = plate->get_origin();
+
+        return json{{"plate", index + 1},
+                    {"shape", std::move(shape)},
+                    {"printable_height", height},
+                    {"origin", json{origin.x(), origin.y(), origin.z()}}};
+    });
+}
+
+json SlicerService::object_mesh(const json &p)
+{
+    if (!p.contains("id") || !p.at("id").is_number_integer())
+        throw RpcError(-32602, "object.mesh needs 'id'");
+    const int id = p.at("id").get<int>();
+
+    return run_on_main([id]() -> json {
+        Slic3r::GUI::Plater *plater = require_plater();
+        if (id < 0 || (size_t) id >= plater->model().objects.size())
+            throw RpcError(-32002, "object " + std::to_string(id) + " does not exist");
+        const Slic3r::ModelObject *object = plater->model().objects[(size_t) id];
+
+        // World coordinates, the same space supports.preview and layer.preview speak: the object's
+        // first instance matrix composed with each volume's own matrix. The viewport then draws the
+        // mesh where the slicer will print it, with no transform of its own to get wrong.
+        const Slic3r::Transform3d instance =
+            object->instances.empty() ? Slic3r::Transform3d(Slic3r::Matrix3d::Identity())
+                                      : object->instances.front()->get_matrix();
+
+        // Flat arrays, not arrays of triples: a TypedArray wants x,y,z,x,y,z and a face list wants
+        // a,b,c,a,b,c, so the caller can hand both straight to a buffer attribute without a loop in
+        // JS over every vertex of every part.
+        json   vertices = json::array();
+        json   indices  = json::array();
+        size_t base     = 0;
+        for (const Slic3r::ModelVolume *volume : object->volumes) {
+            const Slic3r::TriangleMesh   &mesh   = volume->mesh();
+            const ::indexed_triangle_set &its    = mesh.its;
+            const Slic3r::Transform3d     matrix = instance * volume->get_matrix();
+            for (const Slic3r::Vec3f &vertex : its.vertices) {
+                const Slic3r::Vec3d world = matrix * vertex.cast<double>();
+                vertices.push_back(world.x());
+                vertices.push_back(world.y());
+                vertices.push_back(world.z());
+            }
+            for (const auto &face : its.indices) {
+                indices.push_back((int) (face(0) + base));
+                indices.push_back((int) (face(1) + base));
+                indices.push_back((int) (face(2) + base));
+            }
+            base += its.vertices.size();
+        }
+
+        // A painted or modified object has several volumes; the caller gets one buffer with all of
+        // them, because that is what the scene draws and splitting them only moves the join to JS.
+        json parts = json::array();
+        for (size_t i = 0; i < object->volumes.size(); ++i) {
+            const Slic3r::ModelVolume *volume = object->volumes[i];
+            parts.push_back(json{{"index", (int) i},
+                                 {"name", volume->name},
+                                 {"type", (int) volume->type()},
+                                 {"facets", volume->mesh().facets_count()}});
+        }
+
+        return json{{"id", id},
+                    {"name", object->name},
+                    {"vertices", std::move(vertices)},
+                    {"indices", std::move(indices)},
+                    {"parts", std::move(parts)},
+                    {"bbox", bbox_to_json(object->bounding_box_exact())}};
+    });
+}
 
 json SlicerService::preset_list(const json &p)
 {
@@ -956,19 +1058,44 @@ json SlicerService::layer_preview(const json &p)
         const unsigned key = heights[(size_t) layer];
         // print_z is the layer height the slicer reported; fall back to the
         // first move's z only when the file carries no such record.
-        double      z     = 0.0;
-        json        moves = json::array();
+        double z = 0.0;
+        // Segments, not points: a move carries only where it ends, and a viewer that had to
+        // remember the previous point per category would be re-deriving the geometry on every
+        // frame. Four numbers per segment also survive the trip as numbers a Float32Array can
+        // take directly, instead of one object per move.
+        json   extrusion = json::array();
+        json   support   = json::array();
+        json   travel    = json::array();
+        bool   has_previous = false;
+        double px = 0.0, py = 0.0;
         for (const Slic3r::GCodeProcessorResult::MoveVertex *move : by_height.at(key)) {
-            const bool extrusion = move->type == Slic3r::EMoveType::Extrude;
+            const bool extrusion_move = move->type == Slic3r::EMoveType::Extrude;
             if (z == 0.0)
                 z = move->print_z > 0.0f ? (double) move->print_z : (double) move->position.z();
-            moves.push_back(json{{"x", move->position.x()},
-                                 {"y", move->position.y()},
-                                 {"type", extrusion ? "extrusion" : "travel"},
-                                 {"role", (int) move->extrusion_role},
-                                 {"support", Slic3r::is_support(move->extrusion_role)}});
+            const double x = std::round(move->position.x() * 1000.0) / 1000.0;
+            const double y = std::round(move->position.y() * 1000.0) / 1000.0;
+            if (has_previous) {
+                // The connecting segment belongs to the move that produced it; a travel followed by
+                // an extrusion is one travel, not a half-extruded line.
+                json &bucket = extrusion_move ? (Slic3r::is_support(move->extrusion_role) ? support : extrusion)
+                                              : travel;
+                bucket.push_back(px);
+                bucket.push_back(py);
+                bucket.push_back(x);
+                bucket.push_back(y);
+            }
+            has_previous = true;
+            px           = x;
+            py           = y;
         }
-        layers.push_back(json{{"index", layer}, {"layer_id", key}, {"z", z}, {"moves", std::move(moves)}});
+        json entry = json{{"index", layer}, {"layer_id", key}, {"z", z}};
+        if (!extrusion.empty())
+            entry["extrusion"] = std::move(extrusion);
+        if (!support.empty())
+            entry["support"] = std::move(support);
+        if (!travel.empty())
+            entry["travel"] = std::move(travel);
+        layers.push_back(std::move(entry));
     }
 
     return json{{"layers", std::move(layers)},

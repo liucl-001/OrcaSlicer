@@ -26,5 +26,12 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    // Development talks to a service the developer started by hand: no token juggling beyond the
+    // ?token= the page already remembers, no CORS, because both live on loopback under one origin.
+    proxy: {
+      '/rpc': { target: 'http://127.0.0.1:62821', changeOrigin: false },
+      '/events': { target: 'http://127.0.0.1:62821', changeOrigin: false, ws: false },
+      '/health': { target: 'http://127.0.0.1:62821', changeOrigin: false },
+    },
   },
 })

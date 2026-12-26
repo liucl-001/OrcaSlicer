@@ -1,0 +1,178 @@
+// Copyright (c) 2026 liucl
+// slic3rw is licensed under Mulan PSL v2.
+// You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+// See the LICENSE file in src/slic3rw for the full text.
+
+// The page's only route to the program: JSON-RPC over the one loopback HTTP service, plus its SSE
+// stream. There is no postMessage bridge — the slicer, the shell and this page all speak the same
+// protocol, so a page that works against the service works under the shell unchanged.
+//
+// Identity: the shell puts the session token in the webview's User-Agent, so a page never handles it
+// in production. In development the token arrives as ?token= and is remembered for the session.
+
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
+
+export interface RpcError {
+  code: number
+  message: string
+  data?: Json
+}
+
+export class RpcFailure extends Error {
+  readonly code: number
+  readonly data?: Json
+
+  constructor(error: RpcError) {
+    super(error.message)
+    this.code = error.code
+    this.data = error.data
+  }
+}
+
+interface RpcReply<T> {
+  jsonrpc: '2.0'
+  id: string
+  result?: T
+  error?: RpcError
+}
+
+const TOKEN_KEY = 'slic3rw.token'
+
+function resolveToken(): string {
+  const fromUrl = new URLSearchParams(location.search).get('token')
+  if (fromUrl) {
+    sessionStorage.setItem(TOKEN_KEY, fromUrl)
+    // Keep the token out of the address bar once it has been picked up.
+    const url = new URL(location.href)
+    url.searchParams.delete('token')
+    history.replaceState(null, '', url.toString())
+    return fromUrl
+  }
+  return sessionStorage.getItem(TOKEN_KEY) ?? ''
+}
+
+export class SlicerClient {
+  private readonly base: string
+  private readonly token: string
+  private nextId = 1
+
+  constructor(base = '') {
+    this.base = base.replace(/\/$/, '')
+    this.token = resolveToken()
+  }
+
+  private url(path: string): string {
+    if (!this.token) return `${this.base}${path}`
+    return `${this.base}${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(this.token)}`
+  }
+
+  async call<T = Json>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    const id = String(this.nextId++)
+    const reply = await fetch(this.url('/rpc'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    })
+    if (!reply.ok) {
+      const text = await reply.text()
+      throw new Error(`${method}: HTTP ${reply.status} ${text}`)
+    }
+    const body = (await reply.json()) as RpcReply<T>
+    if (body.error) throw new RpcFailure(body.error)
+    return body.result as T
+  }
+
+  /** Subscribes to the service's event stream; returns the close function. */
+  events(onEvent: (event: string, data: Json) => void, onState?: (open: boolean) => void): () => void {
+    const source = new EventSource(this.url('/events'))
+    source.onopen = () => onState?.(true)
+    source.onerror = () => onState?.(false)
+    const handler = (frame: MessageEvent) => {
+      let data: Json = null
+      try {
+        data = JSON.parse(frame.data)
+      } catch {
+        data = frame.data
+      }
+      onEvent(frame.type, data)
+    }
+    // The service sends named events; EventSource needs one listener per name.
+    for (const name of ['slice_progress', 'job_done', 'arrange.done', 'object_changed', 'plate_changed', 'log'])
+      source.addEventListener(name, handler as EventListener)
+    return () => source.close()
+  }
+}
+
+// ---- shapes returned by the service ------------------------------------------------------------
+
+export interface BBox {
+  min: [number, number, number]
+  max: [number, number, number]
+}
+
+export interface DocumentState {
+  plates: number
+  current_plate: number
+  objects: { id: number; name: string; volumes: number; instances: number; bbox: BBox }[]
+  presets: { printer: string; process: string; filaments: string[] }
+  project: string
+}
+
+export interface BedInfo {
+  plate: number
+  shape: [number, number][]
+  printable_height: number
+  origin: [number, number, number]
+}
+
+export interface MeshInfo {
+  id: number
+  name: string
+  vertices: number[]
+  indices: number[]
+  parts: { index: number; name: string; type: number; facets: number }[]
+  bbox: BBox
+}
+
+/** One layer of the print. Each array holds flat segment endpoints — x1,y1,x2,y2 — so it can be
+ *  handed to a Float32Array without a per-point object in between. */
+export interface PreviewLayer {
+  index: number
+  layer_id: number
+  z: number
+  extrusion?: number[]
+  support?: number[]
+  travel?: number[]
+}
+
+export interface LayerPreview {
+  layers: PreviewLayer[]
+  layer_count: number
+  from: number
+  to: number
+}
+
+export interface PresetItem {
+  name: string
+  source: 'system' | 'user'
+  selected: boolean
+}
+
+export type PresetLists = Record<'printer' | 'process' | 'filament', PresetItem[]>
+
+export interface JobStatus {
+  job: string
+  state: 'idle' | 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
+  phase?: string
+  percent: number
+  layer?: number
+  error?: string
+}
+
+export interface JobResult {
+  job: string
+  result?: { files: { path: string; plate: number; size: number }[] }
+}
