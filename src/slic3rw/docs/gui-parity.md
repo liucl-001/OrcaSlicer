@@ -40,9 +40,9 @@
 | 画布点选对象 / 点空白取消 | `GLCanvas3D.cpp` 选择与 `on_right_click` 前置选中 | 有 | `Viewport` 里 Raycaster 拾取，mesh 名带对象 id；按下到抬起位移 > 5px 视为旋转视角、不选中 |
 | 选中反馈 | `GLCanvas3D.cpp` 选中轮廓 | 有 | 对象发光 + 外包围框（`selectionGroup`），区域页自动切到"对象" |
 | 画布右键菜单 | `ContextMenuPopUp.cpp`、`GLCanvas3D.cpp` on_right_click | 半 | 有对象菜单（复制/居中/落地/删除 + 两个禁用项）与空白菜单（添加/排列/加盘）；原版的摆放面、切割、简化、中空、测量、绘制条目尚未进菜单 |
-| 移动 gizmo（拖动 + 输入框） | `GLCanvas3D.cpp:5502` do_move | 半 | `object.transform{translate}` 有，画布拖拽没有 |
-| 旋转 gizmo | Gizmos/GLGizmoRotate | 半 | `object.transform{rotate}` 有（度），gizmo 没有 |
-| 缩放 gizmo | Gizmos/GLGizmoScale | 半 | `object.transform{scale}` 有，单轴缩放没有 |
+| 移动 gizmo（拖动 + 输入框） | `GLCanvas3D.cpp:5502` do_move | 有 | 画布上直接拖对象滑动（实测 +20.5/+92.4 与服务端一致），加输入框；手柄在移动模式下也可用 |
+| 旋转 gizmo | Gizmos/GLGizmoRotate | 半 | `object.transform{rotate}` 有（度），手柄只显示 Z 轴，未实机验收 |
+| 缩放 gizmo | Gizmos/GLGizmoScale | 半 | `object.transform{scale}` 有，手柄只显示 X 轴、按单因子等比，未实机验收 |
 | 摆放面（lay on face） | Gizmos/GLGizmoFaceDetector | 缺 | 需 `object.place_on_face{id, facet}` |
 | 切割（cut） | Gizmos/GLGizmoCut | 缺 | 需 `object.cut` |
 | 测量（measure） | Gizmos/GLGizmoMeasure | 缺 | 纯前端几何，可用 three.js 做，但要选中点/面拾取 |

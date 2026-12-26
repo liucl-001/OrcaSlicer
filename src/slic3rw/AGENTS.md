@@ -150,6 +150,12 @@ orbits the camera must not select what it ends on. A right click picks first and
 on what it hit, so the action never lands on a different object than the one the menu describes
 (D-021).
 
+Moving an object on the canvas — dragging its body, dragging a gizmo handle, or typing numbers in
+the panel — ends in exactly one `object.transform` call with an incremental delta, then
+`refreshDocument()`. The mesh is never edited on the client: it is rebuilt from what the service
+reports. The gizmo handles ride a proxy at the object's bounding-box centre, because the mesh sits at
+the service's world coordinates and its own origin is the plate corner (D-023).
+
 ## 8. Build and test
 
 `cmake`, `ctest` and `git` are **not on `PATH`** in this environment; call them by full path

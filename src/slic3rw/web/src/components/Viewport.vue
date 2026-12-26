@@ -4,10 +4,11 @@
      See the LICENSE file in src/slic3rw for the full text. -->
 <script setup lang="ts">
 // The 3D view. It draws the bed, the objects and the layer paths the service returned, in the
-// service's own coordinates �?no scaling, no re-centring, no second opinion about where a part is.
+// service's own coordinates: no scaling, no re-centring, no second opinion about where a part is.
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import type { BBox, BedInfo, LayerPreview, MeshInfo, SeamPreview, SupportVolume, ToolpathPreview } from '../lib/slicer'
 import {
   bedOutline,
@@ -24,6 +25,8 @@ import {
 import { roleStyle } from '../lib/roles'
 import { viewCamera } from '../lib/view'
 import type { ViewName } from '../lib/view'
+import { controlMode, dragDelta, gizmoHandles } from '../lib/gizmo'
+import type { GizmoMode, MeshPose, TransformDelta } from '../lib/gizmo'
 
 const props = defineProps<{
   bed: BedInfo | null
@@ -33,7 +36,7 @@ const props = defineProps<{
   toolpath: ToolpathPreview | null
   /** Layers of the toolpath to draw; the layer slider drives it so a print builds up as it slides. */
   toolpathLimit: number
-  /** Role id �?visible. A role the legend switched off is simply not built. */
+  /** Role id and visibility. A role the legend switched off is simply not built. */
   roleVisible: Record<number, boolean>
   seam: SeamPreview | null
   /** Facet indices into each object's merged mesh, keyed by object id. */
@@ -44,6 +47,9 @@ const props = defineProps<{
   selected: number | null
   /** The grid can be switched off from the view bar, as it can in the wx canvas. */
   showGrid: boolean
+  /** Which handle set the object gizmo shows: the wx manipulation gizmo in move, rotate or scale
+   *  mode. Null hides it. */
+  gizmo: GizmoMode
 }>()
 
 const emit = defineEmits<{
@@ -51,6 +57,9 @@ const emit = defineEmits<{
   /** Right click: the cursor position in client coordinates, and the object under it (null on empty
    *  canvas). */
   (e: 'menu', payload: { id: number | null; x: number; y: number }): void
+  /** A finished drag on the gizmo, as an incremental change in the units the service takes: millimetres
+   *  of translation, degrees around Z, a scale factor. */
+  (e: 'transform', payload: TransformDelta): void
 }>()
 
 const host = ref<HTMLDivElement | null>(null)
@@ -63,6 +72,19 @@ let frame = 0
 let frames = 0
 let lastError = ''
 let resizeObserver: ResizeObserver | null = null
+/** The manipulation handles. Built on first use, hidden when nothing is selected or no mode is on. */
+let gizmo: TransformControls | null = null
+let gizmoRoot: THREE.Object3D | null = null
+/** Where the dragged object sat when the drag began, so the drag itself can be measured afterwards. */
+let dragFrom: MeshPose | null = null
+/** True between the end of a handle drag and the end of the pointerup that ended it. */
+let handleDragged = false
+/** The handles sit on the object's centre, not on the mesh's origin: the mesh is built at the
+ *  service's world coordinates, so its own origin is the plate corner, not the part. Dragging a
+ *  proxy and applying its motion to the mesh keeps the handles where a person expects them and keeps
+ *  the mesh the only thing that has to look right mid-drag. */
+const proxy = new THREE.Object3D()
+let proxyFrom: MeshPose | null = null
 
 const bedGroup = new THREE.Group()
 const objectGroup = new THREE.Group()
@@ -106,6 +128,17 @@ function publishDiagnostics() {
     }),
 
     layers: layerGroup.children.length,
+    gizmo: gizmo
+      ? {
+          mode: props.gizmo,
+          centre: camera
+            ? (() => {
+                const p = proxy.position.clone().project(camera)
+                return [round(((p.x + 1) / 2) * (host.value?.clientWidth ?? 0)), round(((1 - p.y) / 2) * (host.value?.clientHeight ?? 0))]
+              })()
+            : null,
+        }
+      : null,
     markers: markerGroup.children.map((child) => {
       const geometry = (child as THREE.Mesh | THREE.Points).geometry as THREE.BufferGeometry
       return { kind: child.type, vertices: geometry.getAttribute('position')?.count ?? 0 }
@@ -212,15 +245,83 @@ function pick(clientX: number, clientY: number): number | null {
  *  measured against where the press landed; 5 px covers a shaky hand. */
 let pressed: { x: number; y: number } | null = null
 
+/** Sliding the part itself across the plate.
+ *
+ *  The wx canvas lets you grab a selected object and drag it, which is the move people reach for
+ *  first; handles are for the exact placement afterwards. Only move mode slides the body — rotating
+ *  and scaling from a body drag would be a gesture nobody can aim. */
+let sliding: {
+  mesh: THREE.Mesh
+  /** The horizontal plane at the part's own bottom, so a drag keeps it on the plate. */
+  plane: THREE.Plane
+  grab: THREE.Vector3
+  moved: THREE.Vector3
+} | null = null
+
+/** Where the cursor is on a plane, in world coordinates. */
+function pointOnPlane(clientX: number, clientY: number, plane: THREE.Plane): THREE.Vector3 | null {
+  if (!renderer || !camera) return null
+  const rect = renderer.domElement.getBoundingClientRect()
+  if (rect.width === 0 || rect.height === 0) return null
+  cursor.x = ((clientX - rect.left) / rect.width) * 2 - 1
+  cursor.y = -((clientY - rect.top) / rect.height) * 2 + 1
+  raycaster.setFromCamera(cursor, camera)
+  const point = new THREE.Vector3()
+  return raycaster.ray.intersectPlane(plane, point) ? point : null
+}
+
 function onPointerDown(event: PointerEvent) {
-  if (event.button === 0) pressed = { x: event.clientX, y: event.clientY }
+  if (event.button !== 0) return
+  pressed = { x: event.clientX, y: event.clientY }
+
+  if (props.gizmo !== 'move' || props.selected === null) return
+  if (pick(event.clientX, event.clientY) !== props.selected) return
+  const mesh = selectedMesh()
+  if (!mesh) return
+  const bottom = new THREE.Box3().setFromObject(mesh).min.z
+  const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -bottom)
+  const grab = pointOnPlane(event.clientX, event.clientY, plane)
+  if (!grab) return
+  sliding = { mesh, plane, grab, moved: new THREE.Vector3() }
+  // The camera must not orbit while a part is being slid.
+  if (controls) controls.enabled = false
+}
+
+function onPointerMove(event: PointerEvent) {
+  if (!sliding) return
+  const point = pointOnPlane(event.clientX, event.clientY, sliding.plane)
+  if (!point) return
+  sliding.moved.set(point.x - sliding.grab.x, point.y - sliding.grab.y, 0)
+  sliding.mesh.position.copy(sliding.moved)
+  // The selection box is a separate group, so it has to be carried along by hand.
+  selectionGroup.position.copy(sliding.moved)
 }
 
 function onPointerUp(event: PointerEvent) {
+  if (sliding) {
+    const moved = sliding.moved.clone()
+    sliding = null
+    if (controls) controls.enabled = true
+    selectionGroup.position.set(0, 0, 0)
+    pressed = null
+    const delta = dragDelta(
+      'move',
+      { position: [0, 0, 0], rotationZ: 0, scale: 1 },
+      { position: [moved.x, moved.y, 0], rotationZ: 0, scale: 1 },
+    )
+    if (delta) emit('transform', delta)
+    // A slide ends with a pointerup, and the click that follows it must not re-pick.
+    handleDragged = true
+    setTimeout(() => { handleDragged = false }, 0)
+    return
+  }
   if (event.button !== 0 || !pressed) return
   const moved = Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y)
   pressed = null
-  if (moved > 5) return
+  // A handle drag ends with a pointerup too, and TransformControls has already cleared its own flag
+  // by then: this one stays up until the current event has been dispatched, so releasing a handle
+  // does not also re-run the pick and move the selection.
+  if (moved > 5 || handleDragged) return
   emit('select', pick(event.clientX, event.clientY))
 }
 
@@ -229,7 +330,8 @@ function onContextMenu(event: MouseEvent) {
   emit('menu', { id: pick(event.clientX, event.clientY), x: event.clientX, y: event.clientY })
 }
 
-function buildLayers(preview: LayerPreview | null, showTravel: boolean) {  disposeGroup(layerGroup)
+function buildLayers(preview: LayerPreview | null, showTravel: boolean) {
+  disposeGroup(layerGroup)
   if (!preview) return
   const paths = layerPaths(preview)
   layerGroup.add(new THREE.LineSegments(paths.extrusion, new THREE.LineBasicMaterial({ color: 0x54c1ff })))
@@ -373,7 +475,121 @@ function view(name: ViewName) {
   controls.update()
 }
 
-function resize() {  if (!renderer || !camera || !host.value) return
+/** The mesh the params panel is showing, when it is on this plate. */
+function selectedMesh(): THREE.Mesh | null {
+  if (props.selected === null) return null
+  return (objectGroup.children.find((child) => child.name === `object-${props.selected}`)
+    ?? null) as THREE.Mesh | null
+}
+
+/** Build the handles once. three has moved the helper onto its own object across versions: newer
+ *  builds hand it back from getHelper(), older ones are the helper. */
+function ensureGizmo() {
+  if (gizmo || !scene || !camera || !host.value) return
+  gizmo = new TransformControls(camera, host.value)
+  // The wx gizmo handles are chunky enough to hit without aiming; three's default is slender.
+  gizmo.setSize(1.4)
+  const maybeHelper = gizmo as unknown as { getHelper?: () => THREE.Object3D }
+  gizmoRoot = maybeHelper.getHelper ? maybeHelper.getHelper() : (gizmo as unknown as THREE.Object3D)
+  gizmoRoot.visible = false
+  scene.add(gizmoRoot)
+
+  gizmo.addEventListener('dragging-changed', (event) => {
+    const dragging = (event as unknown as { value: boolean }).value
+    // Orbiting while a handle is being dragged would move the handle out from under the pointer.
+    if (controls) controls.enabled = !dragging
+    if (dragging) beginDrag()
+    else {
+      finishDrag()
+      handleDragged = true
+      setTimeout(() => { handleDragged = false }, 0)
+    }
+  })
+  gizmo.addEventListener('objectChange', previewDrag)
+}
+
+function beginDrag() {
+  const mesh = selectedMesh()
+  if (!mesh) return
+  proxyFrom = {
+    position: [proxy.position.x, proxy.position.y, proxy.position.z],
+    rotationZ: proxy.rotation.z,
+    scale: proxy.scale.x,
+  }
+  dragFrom = {
+    position: [mesh.position.x, mesh.position.y, mesh.position.z],
+    rotationZ: mesh.rotation.z,
+    scale: mesh.scale.x,
+  }
+}
+
+/** Mid-drag preview: the handles measure the drag, the mesh shows it. Nothing is sent until the
+ *  pointer is released. */
+function previewDrag() {
+  const mesh = selectedMesh()
+  const from = proxyFrom
+  if (!mesh || !from) return
+  mesh.position.set(proxy.position.x - from.position[0], proxy.position.y - from.position[1], proxy.position.z - from.position[2])
+  mesh.rotation.z = proxy.rotation.z - from.rotationZ
+  mesh.scale.setScalar(from.scale === 0 ? 1 : proxy.scale.x / from.scale)
+}
+
+/** Measure the drag, put the mesh back where the service thinks it is, and let the shell turn the
+ *  measurement into an `object.transform` call. The mesh is never the source of truth: the next
+ *  document refresh rebuilds it from the service's geometry. */
+function finishDrag() {
+  const mesh = selectedMesh()
+  const from = proxyFrom
+  const meshFrom = dragFrom
+  proxyFrom = null
+  dragFrom = null
+  if (!mesh || !from || !meshFrom || !props.gizmo) return
+
+  const delta = dragDelta(props.gizmo, from, {
+    position: [proxy.position.x, proxy.position.y, proxy.position.z],
+    rotationZ: proxy.rotation.z,
+    scale: proxy.scale.x,
+  })
+
+  mesh.position.set(...meshFrom.position)
+  mesh.rotation.z = meshFrom.rotationZ
+  mesh.scale.setScalar(meshFrom.scale)
+  proxy.position.set(...from.position)
+  proxy.rotation.z = from.rotationZ
+  proxy.scale.setScalar(from.scale)
+
+  if (delta) emit('transform', delta)
+}
+
+/** Show the handles on the selected object in the current mode, or hide them. Called when the
+ *  selection changes, when the mode changes, and after the objects are rebuilt. */
+function syncGizmo() {
+  if (!gizmo) return
+  const mesh = selectedMesh()
+  const mode = props.gizmo
+  if (!mesh || !mode || !gizmoRoot) {
+    gizmo.detach()
+    if (gizmoRoot) gizmoRoot.visible = false
+    return
+  }
+  const handles = gizmoHandles(mode)
+  gizmo.setMode(controlMode(mode))
+  gizmo.setSpace(handles.space)
+  gizmo.showX = handles.showX
+  gizmo.showY = handles.showY
+  gizmo.showZ = handles.showZ
+
+  const centre = new THREE.Box3().setFromObject(mesh).getCenter(new THREE.Vector3())
+  proxy.position.copy(centre)
+  proxy.rotation.set(0, 0, 0)
+  proxy.scale.set(1, 1, 1)
+
+  gizmo.attach(proxy)
+  gizmoRoot.visible = true
+}
+
+function resize() {
+  if (!renderer || !camera || !host.value) return
   const width = host.value.clientWidth
   const height = host.value.clientHeight
   if (width === 0 || height === 0) return
@@ -408,10 +624,12 @@ onMounted(() => {
   controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true
   controls.dampingFactor = 0.08
+  ensureGizmo()
 
   // Pick and menu live on the host element: the canvas can be recreated by the renderer, the div
   // cannot, so the listeners never outlive what they are attached to.
   host.value.addEventListener('pointerdown', onPointerDown)
+  host.value.addEventListener('pointermove', onPointerMove)
   host.value.addEventListener('pointerup', onPointerUp)
   host.value.addEventListener('contextmenu', onContextMenu)
 
@@ -439,8 +657,13 @@ onMounted(() => {
 onBeforeUnmount(() => {
   cancelAnimationFrame(frame)
   resizeObserver?.disconnect()
+  gizmo?.detach()
+  gizmo?.dispose()
+  gizmo = null
+  gizmoRoot = null
   controls?.dispose()
   host.value?.removeEventListener('pointerdown', onPointerDown)
+  host.value?.removeEventListener('pointermove', onPointerMove)
   host.value?.removeEventListener('pointerup', onPointerUp)
   host.value?.removeEventListener('contextmenu', onContextMenu)
   disposeGroup(bedGroup)
@@ -456,7 +679,7 @@ onBeforeUnmount(() => {
 })
 
 watch(() => props.bed, (bed) => { buildBed(bed); buildGrid(bed); fit() }, { immediate: true })
-watch(() => props.meshes, (meshes) => { buildObjects(meshes); fit() }, { deep: false })
+watch(() => props.meshes, (meshes) => { buildObjects(meshes); fit(); syncGizmo() }, { deep: false })
 watch(() => [props.layers, props.showTravel] as const, ([layers, travel]) => buildLayers(layers, travel))
 watch(
   () => [props.toolpath, props.toolpathLimit, props.roleVisible] as const,
@@ -467,7 +690,8 @@ watch(
   () => [props.seam, props.overhang, props.supports, props.meshes] as const,
   ([seam, overhang, supports, meshes]) => buildMarkers(seam, overhang, supports, meshes),
 )
-watch(() => props.selected, paintSelection)
+watch(() => props.selected, () => { paintSelection(); syncGizmo() })
+watch(() => props.gizmo, syncGizmo)
 watch(() => props.showGrid, (on) => { gridGroup.visible = on }, { immediate: true })
 
 // The view buttons and the keyboard both drive the camera from outside.
@@ -491,6 +715,12 @@ defineExpose({ fit, view })
   height: 100% !important;
 }
 </style>
+
+
+
+
+
+
 
 
 

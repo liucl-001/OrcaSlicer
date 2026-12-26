@@ -8,6 +8,7 @@
 // layout (a narrower panel, a docked preview) can reuse it without copying any of it.
 
 import { computed, onBeforeUnmount, ref } from 'vue'
+import type { GizmoMode, TransformDelta } from '../lib/gizmo'
 import {
   SlicerClient,
   type BedInfo,
@@ -69,6 +70,8 @@ export function useWorkbench() {
   const move = ref({ x: 0, y: 0, z: 0 })
   const rotateDeg = ref(90)
   const scaleFactor = ref(1.1)
+  /** Which gizmo handles are on the canvas, and with it which drag the user is about to make. */
+  const gizmo = ref<GizmoMode>(null)
 
   const idle = ref(true)
   const percent = ref(0)
@@ -371,6 +374,25 @@ export function useWorkbench() {
       await shadowCall('object.transform', { id, scale: scaleFactor.value })
       await refreshDocument()
       note(t('log.scaled', { factor: scaleFactor.value }))
+    })
+  }
+
+  /** What a gizmo drag left behind, applied as one `object.transform` call. The delta is already in
+   *  the service's units (millimetres, degrees, factor), so nothing is converted here. */
+  function applyTransform(delta: TransformDelta) {
+    const id = selected.value
+    if (id === null) return
+    void run(async () => {
+      await shadowCall('object.transform', { id, ...delta })
+      await refreshDocument()
+      if (delta.translate) {
+        const [x, y, z] = delta.translate
+        note(t('log.moved', { x, y, z }))
+      } else if (delta.rotate !== undefined) {
+        note(t('log.rotated', { degrees: delta.rotate }))
+      } else if (delta.scale !== undefined) {
+        note(t('log.scaled', { factor: delta.scale }))
+      }
     })
   }
 
@@ -890,6 +912,8 @@ export function useWorkbench() {
     process,
     filament,
     selected,
+    gizmo,
+    applyTransform,
     move,
     rotateDeg,
     scaleFactor,

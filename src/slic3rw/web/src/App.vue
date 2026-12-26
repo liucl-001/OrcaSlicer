@@ -13,6 +13,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Notifications from './components/Notifications.vue'
 import ContextMenu from './components/ContextMenu.vue'
+import ObjectBar from './components/ObjectBar.vue'
 import PlateBar from './components/PlateBar.vue'
 import PreviewBar from './components/PreviewBar.vue'
 import RightPanel from './components/RightPanel.vue'
@@ -95,10 +96,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :show-travel="wb.showTravel.value"
           :selected="wb.selected.value"
           :show-grid="grid"
+          :gizmo="wb.gizmo.value"
           @select="wb.selectObject"
           @menu="wb.openMenu"
+          @transform="wb.applyTransform"
         />
         <ToolColumn :on-arrange="wb.arrange" :on-add-plate="wb.addPlate" :on-load="wb.loadModel" />
+        <ObjectBar v-if="wb.selected.value !== null" :mode="wb.gizmo.value" @mode="wb.gizmo.value = $event" />
         <ViewBar :grid="grid" @view="setView" @grid="grid = $event" />
         <div class="stage-label">{{ t(`app.stage.${wb.stage.value}`) }}</div>
       </div>
