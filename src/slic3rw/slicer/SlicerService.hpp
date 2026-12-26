@@ -20,6 +20,12 @@
 
 #include <nlohmann/json.hpp>
 
+namespace Slic3r {
+// Only ever held through a shared_ptr here, so a forward declaration is enough
+// and this header does not pull in the whole G-code processor.
+struct GCodeProcessorResult;
+} // namespace Slic3r
+
 namespace slic3rw {
 
 // Emits a named event to every subscriber. Set by the transport once it is up.
@@ -66,10 +72,12 @@ private:
     nlohmann::json document_state(const nlohmann::json &p);
     nlohmann::json plate_list(const nlohmann::json &p);
     nlohmann::json plate_select(const nlohmann::json &p);
+    nlohmann::json plate_add(const nlohmann::json &p);
     nlohmann::json object_add_file(const nlohmann::json &p);
     nlohmann::json object_remove(const nlohmann::json &p);
     nlohmann::json object_duplicate(const nlohmann::json &p);
     nlohmann::json object_transform(const nlohmann::json &p);
+    nlohmann::json object_arrange(const nlohmann::json &p);
     nlohmann::json object_info(const nlohmann::json &p);
     nlohmann::json preset_list(const nlohmann::json &p);
     nlohmann::json preset_set(const nlohmann::json &p);
@@ -79,6 +87,17 @@ private:
     nlohmann::json job_status(const nlohmann::json &p);
     nlohmann::json job_cancel(const nlohmann::json &p);
     nlohmann::json job_result(const nlohmann::json &p);
+
+    // Previews. They read the G-code that was actually written, never a
+    // re-derivation, so what the UI draws is what the printer gets.
+    nlohmann::json supports_preview(const nlohmann::json &p);
+    nlohmann::json overhang_preview(const nlohmann::json &p);
+    nlohmann::json seam_preview(const nlohmann::json &p);
+    nlohmann::json layer_preview(const nlohmann::json &p);
+
+    // Parses (or returns the cached) result for the last G-code this service
+    // produced. Throws when nothing has been sliced yet.
+    std::shared_ptr<const Slic3r::GCodeProcessorResult> gcode_result();
 
     // Runs the job: one file per requested plate.
     void run_job(std::string job_id, std::vector<int> plates, std::string dir, std::string name);
@@ -92,6 +111,17 @@ private:
     std::atomic<bool> m_cancel{false};
     std::thread       m_worker;
     uint64_t          m_job_seq{0};
+
+    // Last G-code written by a job, and its parsed form. Guarded by its own
+    // mutex: previews are read from HTTP workers while a job may still be
+    // finishing on another thread.
+    std::mutex        m_gcode_mutex;
+    std::string       m_last_gcode;
+    std::shared_ptr<const Slic3r::GCodeProcessorResult> m_gcode;
+
+    // Set to false in the destructor so watcher threads that outlive a request
+    // stop touching the service.
+    std::shared_ptr<bool> m_alive;
 };
 
 // JSON-RPC / HTTP error with a numeric code (the code doubles as the HTTP status

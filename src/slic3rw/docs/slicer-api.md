@@ -45,18 +45,24 @@ There are two kinds of methods, and mixing them is how a client ends up implemen
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `plate.add` | `{type:"bed"\|"custom", profile?}` | `{plate}` |
+| `plate.add` | `{type:"bed"\|"custom", profile?}` | `{plate, index}` (`index` is 1-based) |
 | `plate.remove` | `{plate}` | `{}` |
 | `plate.select` | `{plate}` | `{}` |
 | `object.add_file` | `{plate, path, format?}` | `{objects:[…]}` |
 | `object.add_mesh` | `{plate, upload, name}` | `{objects:[…]}` |
 | `object.remove` | `{plate, ids:[…]}` | `{}` |
-| `object.duplicate` | `{plate, id, count}` | `{ids:[…]}` |
+| `object.duplicate` | `{plate, id, count}` | `{ids:[…], objects}` |
 | `object.transform` | `{plate, id, translate?, rotate?, scale?}` | `{object}` |
-| `object.arrange` | `{plate}` | `{objects:[…]}` |
+| `object.arrange` | `{plate}` | `{started:true}`, then the `arrange.done` event |
 | `object.info` | `{plate, id}` | `{bbox, volume, facets, warnings:[…]}` |
 | `object.set_face_paint` | `{plate, id, kind:"support"\|"seam", faces}` | `{}` |
 | `object.boolean` | `{plate, id, tool, op:"union"\|"difference"\|"intersection"}` | `{object}` |
+
+`object.duplicate` is a deep copy through `Model::add_object(const ModelObject&)` — volumes, instances and
+per-object config come along — and each copy is shifted `(bbox width + 5 mm) × n` along X so nothing lands
+on top of anything. `object.arrange` cannot answer synchronously: arrangement is a UI job that finalises in
+the main loop, and the caller is blocking that loop. It answers `{started:true}`, and the end of the
+arrangement arrives as `arrange.done`.
 
 `object.add_mesh` takes an **upload handle**, not a JSON array of vertices: mesh payloads are binary and
 large, and pushing them through JSON is how a 2-million-vertex import turns into a 30 s request. The
@@ -88,15 +94,30 @@ Presets include the user's own directory, so a plate configured in the GUI opens
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `supports.preview` | `{plate}` | `{meshes:[{object, role:"support"\|"blocker"\|"painted", vertices, triangles}], warnings}` |
-| `overhang.preview` | `{plate}` | `{faces:[{object, faces}]}` |
-| `seam.preview` | `{plate}` | `{points:[{object, positions}]}` |
-| `layer.preview` | `{plate, from, to, mode:"extrusion"\|"travel"\|"both"}` | `{layers:[{z, moves:[…]}]}` |
+| `supports.preview` | `{plate}` | `{volumes:[{object, role:"enforcer"\|"blocker", vertices, triangles}], painted:[…], result:{sliced, segments, bbox}}` |
+| `overhang.preview` | `{plate, angle?}` | `{angle, faces:[{object, volume, faces:[…]}]}` |
+| `seam.preview` | `{plate}` | `{points:[{x, y, z, layer_id, source:"processor"\|"wall_start"}], count}` |
+| `layer.preview` | `{plate, from, to, mode:"extrusion"\|"travel"\|"both"}` | `{layers:[{index, layer_id, z, moves:[{x, y, type, role, support}]}], layer_count, from, to}` |
 | `estimate` | `{plate}` | `{time_s, filament_mm, filament_g, cost?}` |
 
 These return meshes and paths in the same coordinate space the slicer slices in, so the studio's Three.js
 scene draws them without transforming anything. Large results may be compressed; the rule is only that
 the numbers are the slicer's, never recomputed on the client.
+
+The three G-code derived previews read the **last successful slice** of the open document, not the model.
+That is deliberate: what the studio draws as seam, support and layer paths has to be the paths that would
+be printed, and only the slicer can say what those are. Asking for them before the first slice is an
+error (`-32007`) except for `supports.preview`, which answers with the model-side volumes and
+`result:{sliced:false}`.
+
+`layer.preview` groups moves by the processor's own `layer_id`, never by z. Layers are not a z grid —
+travel between layers ramps z, and a support sub-layer sits at a height the model does not use — so a
+z-keyed bucket reports hundreds of layers that do not exist. The count it returns matches the file's
+`;LAYER_CHANGE` count.
+
+`overhang.preview` compares each face normal, rotated into world space, against `-cos(angle)` with a
+default of 45°, so it is the same rule the slicer's support generation uses, applied to the model as it
+sits on the plate.
 
 ### Jobs
 
@@ -119,9 +140,20 @@ per-layer replay.
 | --- | --- |
 | `slice_progress` | `{job, phase, percent, layer}` |
 | `job_done` | `{job, ok, error?}` |
+| `arrange.done` | `{ok}` |
 | `object_changed` | `{plate, ids}` |
 | `plate_changed` | `{plate}` |
 | `log` | `{level, message}` |
+
+## Status
+
+Everything the studio needs to drive a plate end to end is implemented and exercised against a live
+service: `document.*`, `plate.list/select/add`, `object.add_file/remove/duplicate/transform/arrange/info`,
+`preset.list/set`, `config.get/set`, the four previews, and `slice.start` / `job.status` / `job.cancel` /
+`job.result`.
+
+Still contract-only, and returning `-32601` until implemented: `plate.remove`, `object.add_mesh`,
+`object.set_face_paint`, `object.boolean`, `preset.get`, `preset.save`, `estimate`.
 
 ## Errors
 

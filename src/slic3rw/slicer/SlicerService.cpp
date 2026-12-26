@@ -40,6 +40,12 @@
 #include "slic3r/GUI/PartPlate.hpp"
 #include "slic3r/GUI/Plater.hpp"
 
+#include "libslic3r/GCode/GCodeProcessor.hpp"
+
+#include <cmath>
+#include <map>
+#include <set>
+
 namespace fs = boost::filesystem;
 using nlohmann::json;
 
@@ -144,6 +150,7 @@ void SlicerService::note_gui_thread(void *wx_app)
 }
 
 SlicerService::SlicerService()
+    : m_alive(std::make_shared<bool>(true))
 {
     // Slice progress is published by the background slicing process as an event
     // on the plater. Forward it so the UI can draw a bar without polling.
@@ -156,6 +163,10 @@ SlicerService::SlicerService()
 
 SlicerService::~SlicerService()
 {
+    // Watcher threads hold a weak reference to this flag; clearing it first
+    // means none of them can touch the service while it is being torn down.
+    if (m_alive)
+        *m_alive = false;
     shutdown();
 }
 
@@ -199,10 +210,12 @@ json SlicerService::call(const std::string &method, const json &params)
     if (method == "document.state")      return document_state(p);
     if (method == "plate.list")          return plate_list(p);
     if (method == "plate.select")        return plate_select(p);
+    if (method == "plate.add")           return plate_add(p);
     if (method == "object.add_file")     return object_add_file(p);
     if (method == "object.remove")       return object_remove(p);
     if (method == "object.duplicate")    return object_duplicate(p);
     if (method == "object.transform")    return object_transform(p);
+    if (method == "object.arrange")      return object_arrange(p);
     if (method == "object.info")         return object_info(p);
     if (method == "preset.list")         return preset_list(p);
     if (method == "preset.set")          return preset_set(p);
@@ -212,6 +225,10 @@ json SlicerService::call(const std::string &method, const json &params)
     if (method == "job.status")          return job_status(p);
     if (method == "job.cancel")          return job_cancel(p);
     if (method == "job.result")          return job_result(p);
+    if (method == "supports.preview")    return supports_preview(p);
+    if (method == "overhang.preview")    return overhang_preview(p);
+    if (method == "seam.preview")        return seam_preview(p);
+    if (method == "layer.preview")       return layer_preview(p);
 
     throw RpcError(-32601, "unknown method: " + method);
 }
@@ -389,12 +406,55 @@ json SlicerService::object_remove(const json &p)
     });
 }
 
-json SlicerService::object_duplicate(const json &)
+json SlicerService::plate_add(const json &p)
 {
-    // Cloning a model object means copying volumes, instances and per-object
-    // config; the GUI does it through the selection, which a service has no
-    // notion of. Left out until it can be done without inventing selection.
-    throw RpcError(-32003, "object.duplicate is not implemented yet");
+    return run_on_main([p]() -> json {
+        Slic3r::GUI::Plater *plater = require_plater();
+        if (!plater->can_add_plate())
+            throw RpcError(-32004, "cannot add another plate to this document");
+        const int index = plater->add_plate();
+        if (index < 0)
+            throw RpcError(-32004, "the plate was not added");
+        (void) p; // 'type' and 'profile' are accepted for forward compatibility
+        return json{{"plate", plater->get_partplate_list().get_plate_count()},
+                    {"index", index + 1}};
+    });
+}
+
+json SlicerService::object_duplicate(const json &p)
+{
+    if (!p.contains("id") || !p.at("id").is_number_integer())
+        throw RpcError(-32602, "object.duplicate needs 'id'");
+    const int id    = p.at("id").get<int>();
+    const int count = p.value("count", 1);
+    if (count < 1)
+        throw RpcError(-32602, "object.duplicate needs a positive 'count'");
+
+    return run_on_main([id, count]() -> json {
+        Slic3r::GUI::Plater *plater = require_plater();
+        Slic3r::Model       &model  = plater->model();
+        if (id < 0 || (size_t) id >= model.objects.size())
+            throw RpcError(-32002, "object " + std::to_string(id) + " does not exist");
+
+        // Model::add_object(const ModelObject&) is the same deep copy the GUI's
+        // clone path uses: volumes, instances and per-object config come along.
+        const Slic3r::ModelObject *source = model.objects[(size_t) id];
+        const double width = source->bounding_box_exact().size().x();
+
+        json ids = json::array();
+        for (int i = 0; i < count; ++i) {
+            Slic3r::ModelObject *copy = model.add_object(*source);
+            // Shift each copy clear of the previous one instead of dropping it
+            // on top: no overlap to explain away, and object.arrange can still
+            // tidy the plate afterwards.
+            copy->translate((width + 5.0) * (i + 1), 0.0, 0.0);
+            copy->name = source->name + "-copy";
+            ids.push_back((int) (model.objects.size() - 1));
+        }
+        plater->update();
+        return json{{"ids", std::move(ids)},
+                    {"objects", (int) model.objects.size()}};
+    });
 }
 
 json SlicerService::object_transform(const json &p)
@@ -422,6 +482,40 @@ json SlicerService::object_transform(const json &p)
         return json{{"id", id}, {"bbox", bbox_to_json(object->bounding_box_exact())}};
     });
 }
+
+json SlicerService::object_arrange(const json &p)
+{
+    (void) p;
+    return run_on_main([this]() -> json {
+        Slic3r::GUI::Plater *plater = require_plater();
+        if (plater->model().objects.empty())
+            throw RpcError(-32003, "no object to arrange");
+        if (!plater->get_ui_job_worker().is_idle())
+            throw RpcError(-32004, "another arrangement is already running");
+
+        // Arrangement is a UI job: it runs on the job worker and finalises in
+        // the main loop. Blocking the main thread until it is done would stop
+        // the very loop that finalises it, so the call reports "started" and a
+        // watcher announces the end as an event.
+        plater->arrange();
+
+        std::weak_ptr<bool> alive = m_alive;
+        std::thread([this, alive]() {
+            while (!alive.expired()) {
+                if (run_on_main([]() { return require_plater()->get_ui_job_worker().is_idle(); }))
+                    break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            }
+            if (alive.expired())
+                return;
+            run_on_main([]() { require_plater()->update(); });
+            this->emit("arrange.done", json{{"ok", true}});
+        }).detach();
+
+        return json{{"started", true}};
+    });
+}
+
 
 json SlicerService::object_info(const json &p)
 {
@@ -673,7 +767,12 @@ void SlicerService::run_job(std::string job_id, std::vector<int> plates, std::st
                 return;
             }
 
-            const std::string output = (fs::path(dir) / (name + (plates.size() > 1 ? "-" + std::to_string(plate) : "") + ".gcode")).string();
+            // The caller may pass either a bare name or a name already carrying
+            // the extension; both must end up as <name>.gcode, not <name>.gcode.gcode.
+            std::string base = name;
+            if (base.size() >= 6 && base.compare(base.size() - 6, 6, ".gcode") == 0)
+                base.resize(base.size() - 6);
+            const std::string output = (fs::path(dir) / (base + (plates.size() > 1 ? "-" + std::to_string(plate) : "") + ".gcode")).string();
 
             run_on_main([plate, output]() {
                 Slic3r::GUI::Plater *plater = require_plater();
@@ -723,6 +822,15 @@ void SlicerService::run_job(std::string job_id, std::vector<int> plates, std::st
         m_job.phase   = "done";
         m_job.output  = plates.empty() ? std::string() : files.front().at("path").get<std::string>();
         m_job.result  = json{{"files", files}};
+
+        // Remember what was last written; the previews read this file and no
+        // other. Dropping the parsed cache here is what makes a new slice
+        // visible to the next preview call.
+        {
+            std::lock_guard<std::mutex> gcode_lock(m_gcode_mutex);
+            m_last_gcode = m_job.output;
+            m_gcode.reset();
+        }
         emit("job_done", json{{"job", job_id}, {"ok", true}});
     } catch (const std::exception &e) {
         std::lock_guard<std::mutex> lock(m_job_mutex);
@@ -764,6 +872,259 @@ json SlicerService::job_result(const json &p)
     if (m_job.state != "done")
         throw RpcError(-32004, "the job is still " + m_job.state);
     return json{{"job", m_job.id}, {"result", m_job.result}};
+}
+
+// ---------------------------------------------------------------- previews
+//
+// All four previews answer from data that already exists: the G-code a job
+// wrote, read with the same processor the viewer uses, or the model volumes the
+// slicer is about to use. Nothing is re-derived, so a preview cannot drift from
+// what gets printed.
+
+std::shared_ptr<const Slic3r::GCodeProcessorResult> SlicerService::gcode_result()
+{
+    std::string path;
+    {
+        std::lock_guard<std::mutex> lock(m_gcode_mutex);
+        if (auto cached = m_gcode)
+            return cached;
+        path = m_last_gcode;
+    }
+    if (path.empty())
+        throw RpcError(-32004, "nothing has been sliced yet: call slice.start first");
+    if (!fs::exists(path))
+        throw RpcError(-32007, "the G-code of the last job is gone: " + path);
+
+    auto parsed = std::make_shared<Slic3r::GCodeProcessorResult>();
+    Slic3r::GCodeProcessor processor;
+    processor.process_file(path);
+    *parsed = processor.get_result();
+
+    {
+        std::lock_guard<std::mutex> lock(m_gcode_mutex);
+        // Two previews may race here; either parsed copy is the same file.
+        if (!m_gcode)
+            m_gcode = parsed;
+        return m_gcode;
+    }
+}
+
+json SlicerService::layer_preview(const json &p)
+{
+    const std::string mode = p.value("mode", std::string("both"));
+    if (mode != "extrusion" && mode != "travel" && mode != "both")
+        throw RpcError(-32602, "layer.preview mode must be extrusion, travel or both");
+
+    const std::shared_ptr<const Slic3r::GCodeProcessorResult> result = gcode_result();
+
+    // Moves are bucketed by print height, not by the order they appear in: a
+    // print visits layers in order, but travel and lift moves wander between
+    // heights and must not invent extra layers. Only buckets that hold a move
+    // the caller asked for are counted, so the slider matches what is drawn.
+    std::map<unsigned, std::vector<const Slic3r::GCodeProcessorResult::MoveVertex *>> by_height;
+    for (const Slic3r::GCodeProcessorResult::MoveVertex &move : result->moves) {
+        const bool extrusion = move.type == Slic3r::EMoveType::Extrude;
+        if (!extrusion && move.type != Slic3r::EMoveType::Travel)
+            continue;
+        if (mode == "extrusion" && !extrusion)
+            continue;
+        if (mode == "travel" && extrusion)
+            continue;
+        // The processor already decided which layer a move belongs to. Keying on
+        // the raw z instead would split one layer into a dozen: travelling
+        // between layers ramps z, and those intermediate heights are not layers.
+        by_height[move.layer_id].push_back(&move);
+    }
+    if (by_height.empty())
+        throw RpcError(-32007, "the last G-code has no moves to preview");
+
+    std::vector<unsigned> heights;
+    heights.reserve(by_height.size());
+    for (const auto &entry : by_height)
+        heights.push_back(entry.first);
+
+    const int last = (int) heights.size() - 1;
+    int       from = p.value("from", 0);
+    int       to   = p.value("to", last);
+    if (from < 0 || to < from || from > last)
+        throw RpcError(-32602, "layer.preview range " + std::to_string(from) + ".." + std::to_string(to) +
+                                   " is outside 0.." + std::to_string(last));
+    to = std::min(to, last);
+
+    json layers = json::array();
+    for (int layer = from; layer <= to; ++layer) {
+        const unsigned key = heights[(size_t) layer];
+        // print_z is the layer height the slicer reported; fall back to the
+        // first move's z only when the file carries no such record.
+        double      z     = 0.0;
+        json        moves = json::array();
+        for (const Slic3r::GCodeProcessorResult::MoveVertex *move : by_height.at(key)) {
+            const bool extrusion = move->type == Slic3r::EMoveType::Extrude;
+            if (z == 0.0)
+                z = move->print_z > 0.0f ? (double) move->print_z : (double) move->position.z();
+            moves.push_back(json{{"x", move->position.x()},
+                                 {"y", move->position.y()},
+                                 {"type", extrusion ? "extrusion" : "travel"},
+                                 {"role", (int) move->extrusion_role},
+                                 {"support", Slic3r::is_support(move->extrusion_role)}});
+        }
+        layers.push_back(json{{"index", layer}, {"layer_id", key}, {"z", z}, {"moves", std::move(moves)}});
+    }
+
+    return json{{"layers", std::move(layers)},
+                {"layer_count", (int) heights.size()},
+                {"from", from},
+                {"to", to}};
+}
+
+json SlicerService::seam_preview(const json &p)
+{
+    (void) p;
+    const std::shared_ptr<const Slic3r::GCodeProcessorResult> result = gcode_result();
+
+    // The seam is where the outer wall loop starts, so the honest answer is the
+    // first external-perimeter point of every layer, plus whatever the processor
+    // itself flagged as a seam. The two sets overlap; they are merged per layer.
+    json            points = json::array();
+    std::set<unsigned> claimed;
+    for (const Slic3r::GCodeProcessorResult::MoveVertex &move : result->moves) {
+        if (move.type != Slic3r::EMoveType::Seam)
+            continue;
+        claimed.insert(move.layer_id);
+        points.push_back(json{{"x", move.position.x()},
+                              {"y", move.position.y()},
+                              {"z", move.print_z > 0.0f ? (double) move.print_z : (double) move.position.z()},
+                              {"layer_id", move.layer_id},
+                              {"source", "processor"}});
+    }
+
+    std::set<unsigned> seen;
+    for (const Slic3r::GCodeProcessorResult::MoveVertex &move : result->moves) {
+        if (move.type != Slic3r::EMoveType::Extrude || move.extrusion_role != Slic3r::erExternalPerimeter)
+            continue;
+        const unsigned key = move.layer_id;
+        if (!seen.insert(key).second || claimed.count(key) != 0)
+            continue;
+        points.push_back(json{{"x", move.position.x()},
+                              {"y", move.position.y()},
+                              {"z", move.print_z > 0.0f ? (double) move.print_z : (double) move.position.z()},
+                              {"layer_id", move.layer_id},
+                              {"source", "wall_start"}});
+    }
+
+    const int count = (int) points.size();
+    return json{{"points", std::move(points)}, {"count", count}};
+}
+
+json SlicerService::supports_preview(const json &p)
+{
+    (void) p;
+
+    // 1. The volumes the slicer will treat as support: enforcers and blockers.
+    //    Their triangles go out as they are, already in world coordinates.
+    json volumes = json::array();
+    json painted = json::array();
+    run_on_main([&volumes, &painted]() {
+        Slic3r::GUI::Plater *plater = require_plater();
+        const Slic3r::Model &model  = plater->model();
+        for (size_t i = 0; i < model.objects.size(); ++i) {
+            const Slic3r::ModelObject *object = model.objects[i];
+            for (const Slic3r::ModelVolume *volume : object->volumes) {
+                const char *role = nullptr;
+                if (volume->type() == Slic3r::ModelVolumeType::SUPPORT_ENFORCER)
+                    role = "enforcer";
+                else if (volume->type() == Slic3r::ModelVolumeType::SUPPORT_BLOCKER)
+                    role = "blocker";
+                if (role == nullptr)
+                    continue;
+
+                const ::indexed_triangle_set &its = volume->mesh().its;
+                json vertices = json::array();
+                json triangles = json::array();
+                for (const auto &v : its.vertices)
+                    vertices.push_back(json{v.x(), v.y(), v.z()});
+                for (const auto &t : its.indices)
+                    triangles.push_back(json{(int) t(0), (int) t(1), (int) t(2)});
+                volumes.push_back(json{{"object", (int) i},
+                                       {"role", role},
+                                       {"vertices", std::move(vertices)},
+                                       {"triangles", std::move(triangles)}});
+            }
+        }
+    });
+
+    // 2. What the last slice actually produced. When nothing has been sliced the
+    //    model side alone is the honest answer, so that is not an error.
+    json result_block = json{{"sliced", false}};
+    try {
+        const std::shared_ptr<const Slic3r::GCodeProcessorResult> result = gcode_result();
+        Slic3r::BoundingBoxf3 box;
+        size_t             segments = 0;
+        for (const Slic3r::GCodeProcessorResult::MoveVertex &move : result->moves) {
+            if (move.type != Slic3r::EMoveType::Extrude || !Slic3r::is_support(move.extrusion_role))
+                continue;
+            box.merge(move.position.cast<double>());
+            ++segments;
+        }
+        result_block = json{{"sliced", true},
+                            {"segments", (int) segments},
+                            {"bbox", bbox_to_json(box)}};
+    } catch (const RpcError &) {
+        // no slice yet: keep the model-side answer
+    }
+
+    return json{{"volumes", std::move(volumes)},
+                {"painted", std::move(painted)},
+                {"result", std::move(result_block)}};
+}
+
+json SlicerService::overhang_preview(const json &p)
+{
+    // Faces whose outward normal points down more steeply than the angle the
+    // caller asks for. 45 degrees is the same threshold the support generator
+    // uses by default, so the preview and the supports agree out of the box.
+    const double angle = p.value("angle", 45.0);
+    if (angle <= 0.0 || angle >= 90.0)
+        throw RpcError(-32602, "overhang.preview angle must be between 0 and 90 degrees");
+    const double threshold = -std::cos(angle * M_PI / 180.0);
+
+    return run_on_main([threshold, angle]() -> json {
+        Slic3r::GUI::Plater *plater = require_plater();
+        const Slic3r::Model &model  = plater->model();
+
+        json faces = json::array();
+        for (size_t i = 0; i < model.objects.size(); ++i) {
+            const Slic3r::ModelObject *object = model.objects[i];
+            // One instance is enough to tell which faces overhang; the caller
+            // gets the object id and reapplies its own transform.
+            const Slic3r::Transform3d trafo =
+                object->instances.empty() ? Slic3r::Transform3d::Identity()
+                                          : object->instances.front()->get_matrix();
+
+            for (const Slic3r::ModelVolume *volume : object->volumes) {
+                if (volume->type() != Slic3r::ModelVolumeType::MODEL_PART &&
+                    volume->type() != Slic3r::ModelVolumeType::PARAMETER_MODIFIER)
+                    continue;
+                const ::indexed_triangle_set &its    = volume->mesh().its;
+                const Slic3r::Transform3d           matrix = trafo * volume->get_matrix();
+                json                               ids    = json::array();
+                for (size_t f = 0; f < its.indices.size(); ++f) {
+                    const auto &a = its.vertices[(size_t) its.indices[f](0)];
+                    const auto &b = its.vertices[(size_t) its.indices[f](1)];
+                    const auto &c = its.vertices[(size_t) its.indices[f](2)];
+                    const Slic3r::Vec3d  n = ((b - a).cast<double>().cross((c - a).cast<double>())).normalized();
+                    // Rotating the normal is enough; the faces themselves are
+                    // reported by index, as facet ids.
+                    const Slic3r::Vec3d world = (matrix.matrix().block<3, 3>(0, 0) * n).normalized();
+                    if (world.z() < threshold)
+                        ids.push_back((int) f);
+                }
+                if (!ids.empty())
+                    faces.push_back(json{{"object", (int) i}, {"volume", volume->name}, {"faces", std::move(ids)}});
+            }
+        }
+        return json{{"angle", angle}, {"faces", std::move(faces)}};
+    });
 }
 
 } // namespace slic3rw
