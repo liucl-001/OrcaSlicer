@@ -9,6 +9,8 @@ add_library(slic3rw_slicer_service STATIC
     SlicerService.cpp
     RpcServer.hpp
     RpcServer.cpp
+    StaticPaths.hpp
+    StaticPaths.cpp
 )
 
 target_include_directories(slic3rw_slicer_service PRIVATE
@@ -62,3 +64,11 @@ add_custom_command(TARGET slic3rw_slicer POST_BUILD
     COMMAND_EXPAND_LISTS
     VERBATIM
 )
+
+# The static-file rules, tested without libslic3r or wx: this target deliberately does not link the
+# service library, so the suite stays a sub-second binary that a change to hosting can always run.
+add_executable(slicer_static_tests tests/static_paths_test.cpp StaticPaths.cpp)
+target_include_directories(slicer_static_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(slicer_static_tests PRIVATE cxx_std_20)
+enable_testing()
+add_test(NAME slicer_static_tests COMMAND slicer_static_tests)

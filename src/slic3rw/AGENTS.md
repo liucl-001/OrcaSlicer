@@ -110,6 +110,11 @@ Two test binaries run under `ctest`: `transport_smoke` (end-to-end, one instance
 New behaviour needs a case in `transport_tests`; a fix for a reported bug needs the case that fails
 before it and passes after.
 
+`slicer_static_tests` covers the rules that decide which file a request for the served bundle gets
+(traversal refusal, SPA fallback, content types). It links only `StaticPaths.cpp` — no libslic3r, no
+wx — so it builds and runs in a second; keep it that way and put any new rule there rather than inside
+`RpcServer`.
+
 Coverage is a criterion, not a vibe:
 
 ```powershell

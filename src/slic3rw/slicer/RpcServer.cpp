@@ -18,10 +18,12 @@
 #include <boost/log/trivial.hpp>
 
 #include "SlicerService.hpp"
+#include "StaticPaths.hpp"
 
 namespace asio = boost::asio;
 namespace beast = boost::beast;
 namespace http  = beast::http;
+namespace fs    = std::filesystem;
 using tcp       = asio::ip::tcp;
 using json      = nlohmann::json;
 
@@ -87,25 +89,6 @@ struct RpcServer::Impl
 
     Impl(SlicerService &s, std::string t) : service(s), token(std::move(t)) {}
 
-    static const char *mime_for(const std::string &extension)
-    {
-        static const std::map<std::string, const char *> table{
-            {".html", "text/html; charset=utf-8"},
-            {".js", "text/javascript; charset=utf-8"},
-            {".mjs", "text/javascript; charset=utf-8"},
-            {".css", "text/css; charset=utf-8"},
-            {".json", "application/json; charset=utf-8"},
-            {".svg", "image/svg+xml"},
-            {".png", "image/png"},
-            {".jpg", "image/jpeg"},
-            {".ico", "image/x-icon"},
-            {".woff2", "font/woff2"},
-            {".map", "application/json; charset=utf-8"},
-        };
-        const auto it = table.find(extension);
-        return it == table.end() ? "application/octet-stream" : it->second;
-    }
-
     /** Answers a GET/HEAD with a file from the workbench bundle, or false when there is nothing to
      *  serve — in which case the caller keeps its 404 (or another route gets a chance). */
     bool serve_static(const std::string &target, const http::request<http::string_body> &req,
@@ -116,43 +99,22 @@ struct RpcServer::Impl
         if (req.method() != http::verb::get && req.method() != http::verb::head)
             return false;
 
-        namespace fs = std::filesystem;
-        std::string path = target;
-        const auto  q    = path.find('?');
-        if (q != std::string::npos)
-            path.resize(q);
-        // No traversal: a request is a path inside the bundle or it is nothing.
-        if (path.find("..") != std::string::npos)
-            return false;
-        if (path.empty() || path.back() == '/')
-            path += "index.html";
-
-        const fs::path root = fs::weakly_canonical(fs::path(web_root));
-        fs::path       file = fs::weakly_canonical(root / path.substr(1));
-        if (file.string().rfind(root.string(), 0) != 0)
+        const std::optional<StaticFile> found = resolve_static_file(web_root, target);
+        if (!found)
             return false;
 
-        // The bundle is a single-page app: an unknown path without an extension is a page route,
-        // and the page itself decides what to show.
-        std::error_code ec;
-        if (!fs::is_regular_file(file, ec)) {
-            if (fs::path(path).has_extension())
-                return false;
-            file = root / "index.html";
-            if (!fs::is_regular_file(file, ec))
-                return false;
-        }
-
-        std::ifstream in(file, std::ios::binary);
+        std::ifstream in(found->path, std::ios::binary);
         if (!in)
             return false;
         std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 
         res = http::response<http::string_body>{http::status::ok, req.version()};
-        res.set(http::field::content_type, mime_for(file.extension().string()));
+        res.set(http::field::content_type, mime_for_extension(found->extension));
         // Hashed asset names change with the build; index.html must not be cached or the browser
         // keeps loading the previous bundle.
-        res.set(http::field::cache_control, file.filename() == "index.html" ? "no-cache" : "public, max-age=86400");
+        res.set(http::field::cache_control,
+                is_entry_document(fs::path(found->path).filename().string()) ? "no-cache"
+                                                                            : "public, max-age=86400");
         res.body() = std::move(body);
         res.keep_alive(req.keep_alive());
         res.prepare_payload();
