@@ -329,3 +329,29 @@ wx）、`pluginhost`（PSL）、`slic3rw_studio`（PSL，含 transport 与 web�
 **已知限制**：three 的 `TransformControls` 用极细的线做命中（picker），像素级的自动化点击打不进，所以手柄的拖动只能人工确认；实测通过的是"直接拖本体"这条链（拖 20.5/92.4mm，日志与服务端 bbox 一致）。若手柄在真机上也不跟手，下一步是自己画手柄并用射线命中包围盒，而不是继续调 three 的 picker。
 
 **测试**：`tests/gizmo.test.ts` 14 例钉住模式开关、每个模式显示哪些轴、以及增量换算（毫米、度、倍率，含绕 Z 的短路径归一化与"太小就不发"的阈值）。
+
+---
+
+## D-024 壳是一个 Win32 窗口加 WebView2，不链 wx，也不链 libslic3r
+
+**决定**：`src/slic3rw/src/studio/` 下建 `slic3rw_studio`，只有一个窗口、一个 WebView2 控制器和一个被它拉起的服务进程。页面由切片服务的 HTTP 提供，壳只负责三件事：查出 WebView2 运行时（缺失就引导装）、把服务起来并拿到它自报的端口与 token、把地址交给 WebView2。关窗口时停掉自己起的那个服务。macOS / Linux 的宿主将来各自实现，`CMakeLists.txt` 在没有实现时不建目标。
+
+**理由**：OrcaSlicer 的 wx 是关掉 Edge 后端编的（`deps/wxWidgets/wxWidgets.cmake` 里 `-DwxUSE_WEBVIEW_EDGE=OFF`），`wxWebView` 只剩 IE/Trident 内核，跑不了 Vue3 + WebGL；要用它就得重建整棵 wx，代价落到全仓构建上，而收益只是一个窗口。`deps/WebView2` 已经带着完整 SDK 与静态 loader，纯 Win32 反而把许可线划得更干净：壳与插件宿主是自研代码，切片服务是唯一链接 libslic3r 与 wx 的进程，三者只经 HTTP 与文件交换。
+
+**实现上踩过的两个坑**（都不是设计选择，是 Win32 的规矩）：
+- `STARTF_USESTDHANDLES` 要求三个句柄都有效。壳没有控制台，`GetStdHandle(STD_INPUT_HANDLE)` 是 NULL，`CreateProcessW` 直接返回 87，所以 stdin 从 `NUL` 设备开一个可继承句柄。
+- 不要自己拼环境块。手工 `GetEnvironmentStringsW` → 过滤 → 追加 token 的写法也被 `CreateProcessW` 判成 87；改为 `lpEnvironment = nullptr` 让子进程继承壳的环境，token 由服务自己生成、在 ready 行里报回来（`{"ready":true,"port":…,"token":"…"}`），壳照抄进页面地址。
+
+**服务的查找顺序**：不把 `slic3rw_slicer.exe` 复制到壳旁边——它有约 80 个运行时 DLL 必须与它同目录。顺序是 `同目录\slic3rw_slicer.exe`（打包形态是 `slicer\slic3rw_slicer.exe`）→ `..\slicer\` → CMake 在配置时烘焙进编译定义的构建树路径（`SLIC3RW_BUILD_SLICER`）。启动时把服务的工作目录设为它自己的目录，DLL 与资源才找得到。
+
+**诊断**：服务在启动阶段说的话（ready 行、崩溃前的输出）原样写进 `slic3rw_studio_service.log`（与壳同目录），启动失败时错误页里也带这段摘要和文件位置。没有这个文件，"窗口一片黑"就没有第二个地方可查。
+
+---
+
+## D-025 壳自己截图验收：`--capture=<png>`
+
+**决定**：`slic3rw_studio --capture=<file>` 在 `NavigationCompleted` 成功后等 2.5 秒（让首帧画出来），调 `ICoreWebView2::CapturePreview` 写一张 PNG，再自行退出；日志里记 `[navigation] ok|failed`、`[capture] timer fired|ok|failed <hr>`。
+
+**理由**：WebView2 的内容在进程外截屏（桌面 PIP 截图、无障碍树）里是空的——Chromium 走硬件合成，GDI 层拿不到那些像素。于是"界面到底渲染出来没有"这件事既不能靠外部截图，也不该靠人盯着屏幕。`CapturePreview` 是从 WebView2 内部取的，能拿到真实画面，也让界面验收可以进无人值守的回归。
+
+**证据**：`--capture=F:\orca-build\studio_shot.png` 得到 138 KB 的 PNG，画面是完整工作台——左上九图标工具栏、六向视图条、机床网格、右侧"全局/对象/层/材料/打印机"五页签与 394 项参数、底部盘/模型/工程路径与动作条、状态栏"17:48:13 已连接切片服务"。同一份页面在浏览器里打开也是这个样子，说明壳没有改界面，只是换了容器。

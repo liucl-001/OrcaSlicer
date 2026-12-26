@@ -86,12 +86,33 @@ GUI 手工切片的结果逐字节相同。**
 
 ## 阶段 3 — 壳
 
-判据：
+壳就是用户的程序：一个 Win32 窗口加 WebView2（D-024），页面由切片服务的 HTTP 提供。判据：
 
-- `slic3rw_studio` 起来后有窗口、有 webview，`/api/health` 200 且带版本与切片器状态。
-- 页面不需要任何 token 逻辑就能调通 `/api/**`（证明 UA 注入生效）。
-- 从界面导入阶段 1 的 3MF、切片、看到进度事件、拿到 G-code 路径，全程不出现 mock 数据。
-- 关壳后：切片器进程与 `pluginhost` 都在 10 s 内退出，不留孤儿进程（`Get-Process` 核对）。
+- **起得来**：`slic3rw_studio` 有窗口（标题 `slic3rw Studio`）、有 WebView2，并自己把服务拉起。
+  壳同目录的 `slic3rw_studio_service.log` 前两行是服务的 `{"ready":true,"port":N,"token":"…"}` 与
+  `[navigation] ok`。
+- **画面对**：`--capture=<png>` 落一张 PNG 并自行退出（D-025）。图里必须是完整工作台——左上九图标
+  工具栏、视图条、床网格、右侧“全局/对象/层/材料/打印机”与参数树、底部盘与工程路径、状态栏
+  “已连接切片服务”。**这是唯一可靠的判据**：WebView2 的内容在进程外截屏（桌面截图、无障碍树）里是
+  空的，硬件合成不走 GDI，别拿外部截图当证据，也别因为外部截图空白就以为界面没渲染。
+- **通数据**：页面能调 `document.state`（有对象列表返回），全程不出现 mock 数据。
+- **不越权**：页面地址里的 token 由服务自己生成（`?token=`），壳不去猜端口也不写死 token。
+- **不留孤儿**：关壳后它拉起的 `slic3rw_slicer` 在 10 s 内退出（`Get-Process` 核对）。用
+  `--url=<address>` 接上别人已经跑着的服务时，关壳**不许**杀掉那个服务。
+- **缺运行时不白屏**：在一台没装 WebView2 运行时的机器上验一次，给出的是中英双语提示加一次安装
+  引导，不是白窗口或崩溃。
+- **端到端**：在壳里导入阶段 1 的 3MF、切片、看到进度事件、拿到 G-code 路径，且切片结果满足阶段 1
+  的逐字节判据。这一步是壳存在的理由，缺它前面几条都只是"窗口能开"。
+
+```powershell
+# 构建（Windows，需 vcvars64 环境；studio 不依赖 libslic3r，几秒就编完）
+cmake --build F:\orca-build --target slic3rw_studio -- -j 8
+# 自截图验收
+& F:\orca-build\src\slic3rw\src\studio\slic3rw_studio.exe --capture=F:\orca-build\studio_shot.png
+Get-Content F:\orca-build\src\slic3rw\src\studio\slic3rw_studio_service.log
+# 接已有服务（不启新进程，也不在关窗时杀它）
+& ...\slic3rw_studio.exe --url=http://127.0.0.1:62821/?token=devtoken
+```
 
 ## 阶段 4 — pluginhost
 

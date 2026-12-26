@@ -12,25 +12,19 @@ marked (planned) and explained where the decision is not obvious from the code.
 Three processes, and the boundary between them is both a crash boundary and a licence boundary.
 
 ```
-slic3rw_studio.exe                      the shell: the product, my licence
-├─ wx shell (wxWidgets + wxWebView2)    window, menus, native dialogs; hosts one webview
-├─ HttpServer (src/transport)           worker thread, 127.0.0.1:<free port from 7788>
-│   ├─ /api/**                          the shell's own API (core owner)
-│   ├─ /p/<id>/**                       a plugin's namespace, proxied to pluginhost
-│   ├─ /mcp                             MCP over HTTP (planned)
-│   ├─ <prefix>/events                  SSE, one stream per panel
-│   └─ everything else                  the workbench bundle from web/dist
-├─ core (src/core)                      the shell's document mirror: plate objects, presets, cached
-│                                       slicer answers, project file; one worker thread
-└─ web/                                 Vue 3 + Vite + Three.js, built to web/dist
+slic3rw_studio.exe                      the shell: a window and a webview, my licence
+├─ Win32 window + WebView2              one window, one page; no wx, no libslic3r (D-024)
+├─ service supervisor                   starts slic3rw_slicer, reads its ready line, stops it on close
+└─ --capture=<png>                      headless proof of what the shell renders (D-025)
 
 slic3rw_slicer.exe                      slicing service: AGPL-3.0, this fork's libslic3r
 ├─ GUI init path, main window suppressed
-├─ POST /api/slice                       job in, job id out
-├─ GET  /api/job/<id>/events             progress, SSE
-└─ GET  /api/job/<id>/result             G-code
+├─ GET  /                                the workbench bundle from web/dist
+├─ POST /rpc                             JSON-RPC: document, preset, filament, slice, preview
+├─ GET  /events                          SSE: shadow_changed, progress, notices
+└─ GET  /mcp                             MCP over HTTP (planned)
 
-pluginhost.exe                          one process for all plugins, its own port
+pluginhost.exe                          one process for all plugins, its own port (planned, not built)
 ├─ /p/<id>/**                           the plugin's routes, mounted only inside its own id
 ├─ /api/plugin/publish                  forwards into the shell's event bus
 └─ heartbeat from the shell             no live shell → the process exits
@@ -38,9 +32,11 @@ pluginhost.exe                          one process for all plugins, its own por
 
 The three speak HTTP and exchange files (3MF, STL, G-code). None of them links the others.
 
-The webview is the whole UI. There is no native bridge and no other transport: the page talks to the
-shell over the same HTTP it would use from a browser, and the shell injects the session token into the
-webview's `User-Agent` so the page never handles one.
+The webview is the whole UI, and the page comes from the slicing service, not from the shell: the
+shell has no HTTP server of its own, no document mirror and no route table. The page talks to the
+service over the same HTTP a browser would use. The token the service mints on start-up reaches the
+page in its address (`?token=…`, taken from the service's ready line); the page parks it in
+`sessionStorage` and strips it from the URL, so later navigations do not carry it.
 
 ## Licence boundary
 
@@ -212,7 +208,7 @@ during the fetch is lost.
 | 0. Transport | route table, tokens, SSE, proxy, envelope — **built and green** (`transport_smoke`) |
 | 1. Slicing service | `slic3rw_slicer` speaks `slicer-api.md`: open a document, add a model, set presets, `slice.start`, G-code equal to the GUI's byte for byte |
 | 2. Derived geometry | `supports.preview` / `layer.preview` / `estimate` answer from the same instance that slices — the preview matches the print |
-| 3. Studio shell | `slic3rw_studio` starts, serves `web/dist`, opens a webview, `/api/health` answers, drives the slicer over `/rpc` |
+| 3. Studio shell | `slic3rw_studio` opens a window, starts the service, shows the workbench page from it, drives it over `/rpc`, and proves the render with `--capture` — **built and running** (D-024, D-025) |
 | 4. pluginhost | one host process, id dispatch, heartbeat exit, shell proxy mounted; a private sample plugin works end to end |
 | 5. MCP | `/mcp` maps the slicer methods onto tools; no stdio |
 | 6. Workbench | the 3D viewport is Three.js drawing what the slicer returns; the wx GUI is no longer the UI |

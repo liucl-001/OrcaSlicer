@@ -136,6 +136,10 @@ if (SLIC3R_GUI)
     # The slicing service (src/slic3rw/slicer): the one program of mine that
     # links libslic3r and wx, because it slices through the GUI's own path.
     add_subdirectory(slic3rw/slicer)
+    # The studio shell (src/slic3rw/src/studio): a WebView2 window that hosts the workbench and
+    # nothing else. It deliberately links neither libslic3r nor wx — the licence line runs between
+    # it and the service, and all it shares with the service is HTTP.
+    add_subdirectory(slic3rw/src/studio)
     if (TARGET orca_stubgen)
         target_link_libraries(orca_stubgen PRIVATE slicer_rpc plugin_host)
     endif ()

@@ -35,11 +35,14 @@ Select-String -Path src\slic3rw\**\*.{hpp,cpp,ts,vue} -Pattern 'libslic3r|/slic3
 
 ## 3. Where things live (hard)
 
-- Everything of mine goes under `src/slic3rw/`: `src/transport/`, `src/slicer/`, `web/`, `docs/`,
-  later `src/studio/`, `src/pluginhost/`.
+- Everything of mine goes under `src/slic3rw/`: `src/transport/`, `slicer/`, `src/studio/`, `web/`,
+  `docs/`, later `src/pluginhost/`.
 - Do not create a second program root, a sibling repo for the same code, or a top-level directory.
 - New features get their own directory and build as their own target; the upstream tree gets the
   fewest possible call sites.
+- `src/studio/` is the shell: a Win32 window hosting WebView2, nothing else. It has no HTTP server,
+  no document mirror and no wx — the page comes from the slicing service it starts (D-024). Keep it
+  that thin; a shell that grows a copy of the slicer's job is the thing this split exists to prevent.
 
 ## 3b. Language standard
 
@@ -218,6 +221,38 @@ a test; anything it needs lands here and is exercised end to end.
 Global CSS is the theme only. A layout rule in `style.css` reaches every component that happens to
 reuse the class name — a leftover `.body { display: grid }` once turned the parameter panel into a
 grid. Put layout in the component's own `<style scoped>`.
+
+The shell builds out of the main tree (it needs the repository's WebView2 SDK, not libslic3r):
+
+```powershell
+cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvars64.bat" >nul && "D:\Program Files\CMake\bin\cmake.exe" --build F:\orca-build --target slic3rw_studio -- -j 8'
+```
+
+If that tree has to be configured from scratch, the prefixes matter — a stale `CMAKE_PREFIX_PATH`
+shows up as "Boost not found", and letting vcpkg run the manifest fails on this fork's baseline:
+
+```powershell
+cmake -S F:\src\orcaslicer -B F:\orca-build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+      -DCMAKE_MAKE_PROGRAM=F:/src/vcpkg/downloads/tools/ninja-1.13.2-windows/ninja.exe `
+      -DCMAKE_TOOLCHAIN_FILE=F:/src/vcpkg/scripts/buildsystems/vcpkg.cmake `
+      -DVCPKG_TARGET_TRIPLET=x64-windows -DVCPKG_INSTALLED_DIR=F:/vcpkg-orca `
+      -DVCPKG_MANIFEST_INSTALL=OFF `
+      "-DCMAKE_PREFIX_PATH=F:/src/orcaslicer/deps/build-vcpkg/OrcaSlicer_dep/usr/local;F:/vcpkg-orca/x64-windows"
+```
+
+Running it:
+
+```powershell
+& F:\orca-build\src\slic3rw\src\studio\slic3rw_studio.exe                       # starts its own service
+& F:\orca-build\src\slic3rw\src\studio\slic3rw_studio.exe --url=http://127.0.0.1:62821/?token=devtoken
+& F:\orca-build\src\slic3rw\src\studio\slic3rw_studio.exe --capture=F:\orca-build\shot.png   # render, then exit
+```
+
+`--capture` is how the UI is verified without a person watching: WebView2 paints through the GPU, so
+a desktop screenshot of the window comes out empty. `CapturePreview` (which is what the flag calls)
+is the only way to see the real frame. The shell also writes `slic3rw_studio_service.log` next to
+itself: the service's ready line, `[navigation] ok|failed`, `[capture] …`. When the window is blank,
+read that file before changing any code.
 
 
 ## 9. Working agreements
