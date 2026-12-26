@@ -289,3 +289,17 @@ wx）、`pluginhost`（PSL）、`slic3rw_studio`（PSL，含 transport 与 web�
 **代价**：想加一种新的提示样式，要改中心和组件两处，而不是在某个页面里就地写一段 HTML。这是有意的。
 
 **测试**：`tests/notifications.test.ts` 钉住十条规则——堆叠、上限、级别、error 停留更久、按时过期、`timeout:0` 常驻、dialog 默认只有一个关闭键、点按钮前先关、关掉再点不炸、两个 dialog 不互相覆盖。
+
+---
+
+## D-021 画布拾取自己算，右键菜单只有一份
+
+**决定**：画布上的"选中哪个对象"由 `Viewport.vue` 里的一个 Raycaster 决定，命中就 `emit('select', id)`，点空白就是 `null`；右键只做两件事——`preventDefault` 和 `emit('menu', {id, x, y})`。菜单的内容是纯数据（`lib/menu.ts` 的 `objectMenu()` / `blankMenu()`），画它的只有 `ContextMenu.vue` 一份，挂在 `App.vue`；`workbench.pickMenu(id)` 按 id 分派动作。位置计算也在 `lib/menu.ts`（`menuPlacement()`），因为它要在无浏览器的情况下被测。
+
+**理由**：三条都与已经踩过的坑对应。①拾取绑定在 `pointerup` 而不是 `mousedown`，并且要求按下到抬起的位移不超过 5px——OrbitControls 吃 pointer 事件，直接监听 click 会让"拖动旋转视角"每次都在松手时把对象选走。②右键必须先拾取再弹菜单：`openMenu()` 用命中的 id 改 `selected`，于是菜单永远作用在它弹出的那个对象上，不会出现"菜单是 A 的、执行在 B 上"。③菜单内容与画面分离，是为了它只有一份：上一轮通知中心立的规矩（D-020）在这里同样适用，否则每个面板都会长出一个自己的 popup，措辞、禁用策略、是否拦右键各不一样。禁用项照旧保留并写明等哪个接口（`tool.needs` 同一句式），所以"缺的接口"在界面上是看得见的。
+
+**代价**：新增一种菜单要同时改 `lib/menu.ts`、`ContextMenu.vue` 的样式与 `pickMenu` 的分派，不能在某个组件里就地写一段。
+
+**测试**：`tests/menu.test.ts` 钉住 11 条——四边翻转与窗口比菜单小时不出界；对象菜单的条目与顺序；busy 时全禁用；两个无接口项必须既禁用又带 `needs`；删除项标 `danger` 且独立成组；空白菜单不含破坏性条目。
+
+**已知未解**：画布上、模型附近会固定出现一块亮蓝色三角面（不随模型移动、不属于任何组：bed=2、grid=1、objects=1、layers/toolpath/markers/selection 全空，隐藏床面后仍在）。留作待定位项，与选中/右键无关。

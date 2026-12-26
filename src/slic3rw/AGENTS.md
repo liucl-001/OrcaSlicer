@@ -142,6 +142,14 @@ component never renders its own banner, alert or inline error strip. The service
 with the `notice` event carrying a `key` and `params` so the shell renders it in the current
 language (D-020).
 
+A context menu is the same kind of single outlet: its items come from `web/src/lib/menu.ts`
+(`objectMenu` / `blankMenu`, pure data, easy to test) and the only component that draws it is
+`ContextMenu.vue`. Picking on the canvas is a `pointerup` whose travel from the matching
+`pointerdown` is under 5 px, never a bare `click` — OrbitControls eats pointer events, and a drag that
+orbits the camera must not select what it ends on. A right click picks first and then opens the menu
+on what it hit, so the action never lands on a different object than the one the menu describes
+(D-021).
+
 ## 8. Build and test
 
 `cmake`, `ctest` and `git` are **not on `PATH`** in this environment; call them by full path

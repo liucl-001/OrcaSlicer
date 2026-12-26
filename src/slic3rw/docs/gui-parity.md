@@ -37,6 +37,9 @@
 
 | 原版 | 源码 | 状态 | 说明 |
 | --- | --- | --- | --- |
+| 画布点选对象 / 点空白取消 | `GLCanvas3D.cpp` 选择与 `on_right_click` 前置选中 | 有 | `Viewport` 里 Raycaster 拾取，mesh 名带对象 id；按下到抬起位移 > 5px 视为旋转视角、不选中 |
+| 选中反馈 | `GLCanvas3D.cpp` 选中轮廓 | 有 | 对象发光 + 外包围框（`selectionGroup`），区域页自动切到"对象" |
+| 画布右键菜单 | `ContextMenuPopUp.cpp`、`GLCanvas3D.cpp` on_right_click | 半 | 有对象菜单（复制/居中/落地/删除 + 两个禁用项）与空白菜单（添加/排列/加盘）；原版的摆放面、切割、简化、中空、测量、绘制条目尚未进菜单 |
 | 移动 gizmo（拖动 + 输入框） | `GLCanvas3D.cpp:5502` do_move | 半 | `object.transform{translate}` 有，画布拖拽没有 |
 | 旋转 gizmo | Gizmos/GLGizmoRotate | 半 | `object.transform{rotate}` 有（度），gizmo 没有 |
 | 缩放 gizmo | Gizmos/GLGizmoScale | 半 | `object.transform{scale}` 有，单轴缩放没有 |

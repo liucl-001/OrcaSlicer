@@ -12,6 +12,7 @@
 // endpoint. It is marked as a stand-in rather than dressed up as the real thing.
 import { computed, onMounted } from 'vue'
 import Notifications from './components/Notifications.vue'
+import ContextMenu from './components/ContextMenu.vue'
 import PlateBar from './components/PlateBar.vue'
 import PreviewBar from './components/PreviewBar.vue'
 import RightPanel from './components/RightPanel.vue'
@@ -57,6 +58,9 @@ onMounted(() => wb.start())
           :overhang="wb.previewKind.value === 'overhang' ? wb.overhangFaces.value : null"
           :supports="wb.previewKind.value === 'supports' ? wb.supports.value : []"
           :show-travel="wb.showTravel.value"
+          :selected="wb.selected.value"
+          @select="wb.selectObject"
+          @menu="wb.openMenu"
         />
         <ToolColumn :on-arrange="wb.arrange" :on-add-plate="wb.addPlate" :on-load="wb.loadModel" />
         <div class="stage-label">{{ t(`app.stage.${wb.stage.value}`) }}</div>
@@ -125,6 +129,14 @@ onMounted(() => wb.start())
     </div>
 
     <Notifications />
+    <ContextMenu
+      v-if="wb.menu.value"
+      :items="wb.menuItems.value"
+      :x="wb.menu.value.x"
+      :y="wb.menu.value.y"
+      @pick="wb.pickMenu"
+      @close="wb.closeMenu"
+    />
   </div>
 </template>
 

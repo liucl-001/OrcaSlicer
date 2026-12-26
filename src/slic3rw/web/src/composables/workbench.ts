@@ -30,6 +30,7 @@ import {
 } from '../lib/slicer'
 import { error as noticeError, info as noticeInfo, openDialog, success as noticeSuccess, toast, warning as noticeWarning } from '../lib/notifications'
 import { t } from './i18n'
+import { blankMenu, objectMenu } from '../lib/menu'
 
 /** The three tabs of the wx app that have nothing to do with slicing (Device, Calibration) are not
  *  here: this workbench is the Prepare/Preview half of the program. */
@@ -380,8 +381,98 @@ export function useWorkbench() {
     })
   }
 
-  function selectObject(id: number) {
+  /** Picking a part on the canvas opens the object page, the way the wx plater switches its parameter
+   *  panel to the selected object instead of leaving the global page up. */
+  function selectObject(id: number | null) {
     selected.value = id
+    if (id !== null && page.value === 'global') page.value = 'objects'
+  }
+
+  /** Where the open canvas menu sits, and which object it belongs to. One menu for the whole app. */
+  const menu = ref<{ id: number | null; x: number; y: number } | null>(null)
+
+  function openMenu(payload: { id: number | null; x: number; y: number }) {
+    if (payload.id !== null) selected.value = payload.id
+    menu.value = payload
+  }
+
+  function closeMenu() {
+    menu.value = null
+  }
+
+  const menuItems = computed(() =>
+    menu.value && menu.value.id !== null ? objectMenu(busy.value) : blankMenu(busy.value),
+  )
+
+  /** Midpoint of the plate, from the polygon the service sends. Used to centre a part. */
+  function bedCenter(): [number, number] | null {
+    const shape = bed.value?.shape
+    if (!shape?.length) return null
+    const xs = shape.map((point) => point[0])
+    const ys = shape.map((point) => point[1])
+    return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]
+  }
+
+  function selectedBox() {
+    const id = selected.value
+    if (id === null) return null
+    return state.value?.objects.find((object) => object.id === id)?.bbox ?? null
+  }
+
+  function centerSelected() {
+    const box = selectedBox()
+    const center = bedCenter()
+    if (!box || !center) return
+    const dx = center[0] - (box.min[0] + box.max[0]) / 2
+    const dy = center[1] - (box.min[1] + box.max[1]) / 2
+    void run(async () => {
+      await shadowCall('object.transform', { id: selected.value, translate: [dx, dy, 0] })
+      await refreshDocument()
+      note(t('log.centered'))
+    })
+  }
+
+  function dropSelected() {
+    const box = selectedBox()
+    if (!box) return
+    const dz = -box.min[2]
+    void run(async () => {
+      await shadowCall('object.transform', { id: selected.value, translate: [0, 0, dz] })
+      await refreshDocument()
+      note(t('log.dropped'))
+    })
+  }
+
+  /** What a menu item does. An unknown id is ignored rather than guessed at, so a stale menu left
+   *  open across a rebuild cannot fire the wrong action. */
+  function pickMenu(item: string) {
+    const target = menu.value?.id ?? null
+    closeMenu()
+    switch (item) {
+      case 'duplicate':
+        duplicate()
+        break
+      case 'remove':
+        if (target !== null) removeObject(target)
+        break
+      case 'center':
+        centerSelected()
+        break
+      case 'drop':
+        dropSelected()
+        break
+      case 'add':
+        loadModel()
+        break
+      case 'arrange':
+        arrange()
+        break
+      case 'addplate':
+        addPlate()
+        break
+      default:
+        break
+    }
   }
 
   // ---- plates --------------------------------------------------------------------------------
@@ -847,6 +938,11 @@ export function useWorkbench() {
     applyScale,
     arrange,
     selectObject,
+    menu,
+    menuItems,
+    openMenu,
+    closeMenu,
+    pickMenu,
     addPlate,
     selectPlate,
     duplicatePlate,
@@ -875,3 +971,5 @@ export function useWorkbench() {
     showSupports,
   }
 }
+
+

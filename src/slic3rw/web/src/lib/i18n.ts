@@ -57,6 +57,17 @@ const ZH: MessageTable = {
   'tool.layerheight': '可变层高',
   'tool.needs': '{title}（待服务端接口 {method}）',
 
+  // canvas context menu
+  'menu.duplicate': '复制对象',
+  'menu.center': '移到盘中心',
+  'menu.drop': '落到热床',
+  'menu.remove': '删除对象',
+  'menu.split': '拆成对象',
+  'menu.layerheight': '可变层高',
+  'menu.add': '添加模型',
+  'menu.arrange': '自动排列',
+  'menu.addplate': '加盘',
+
   // plate strip
   'plate.index': '盘 {plate}',
   'plate.add': '新增空盘',
@@ -171,6 +182,8 @@ const ZH: MessageTable = {
   'log.objectRemoved': '已移除对象',
   'log.objectDuplicated': '已复制为 #{ids}',
   'log.moved': '已移动 ({x}, {y}, {z})',
+  'log.centered': '已移到盘中心',
+  'log.dropped': '已落到热床',
   'log.rotated': '已旋转 {degrees}°',
   'log.scaled': '已缩放 ×{factor}',
   'log.arranging': '正在排列…',
@@ -252,6 +265,17 @@ const EN: MessageTable = {
   'tool.splitvolumes': 'Split to parts',
   'tool.layerheight': 'Variable layer height',
   'tool.needs': '{title} (waiting for {method})',
+
+  // canvas context menu
+  'menu.duplicate': 'Duplicate object',
+  'menu.center': 'Centre on plate',
+  'menu.drop': 'Drop to bed',
+  'menu.remove': 'Delete object',
+  'menu.split': 'Split to objects',
+  'menu.layerheight': 'Variable layer height',
+  'menu.add': 'Add model',
+  'menu.arrange': 'Arrange',
+  'menu.addplate': 'Add plate',
 
   'plate.index': 'Plate {plate}',
   'plate.add': 'Add an empty plate',
@@ -361,6 +385,8 @@ const EN: MessageTable = {
   'log.objectRemoved': 'Object removed',
   'log.objectDuplicated': 'Duplicated as #{ids}',
   'log.moved': 'Moved ({x}, {y}, {z})',
+  'log.centered': 'Centred on the plate',
+  'log.dropped': 'Dropped to the bed',
   'log.rotated': 'Rotated {degrees}°',
   'log.scaled': 'Scaled ×{factor}',
   'log.arranging': 'Arranging…',
@@ -537,3 +563,4 @@ export function translateText(locale: Locale, text: string): string {
   if (hit === undefined || hit === '' || /%\d*\$?[a-z]|%\d+%/i.test(hit)) return text
   return hit
 }
+

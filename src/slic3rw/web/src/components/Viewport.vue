@@ -38,6 +38,15 @@ const props = defineProps<{
   overhang: Record<number, number[]> | null
   supports: SupportVolume[]
   showTravel: boolean
+  /** The object the parameter panel is showing, painted brighter and outlined on the plate. */
+  selected: number | null
+}>()
+
+const emit = defineEmits<{
+  (e: 'select', id: number | null): void
+  /** Right click: the cursor position in client coordinates, and the object under it (null on empty
+   *  canvas). */
+  (e: 'menu', payload: { id: number | null; x: number; y: number }): void
 }>()
 
 const host = ref<HTMLDivElement | null>(null)
@@ -53,6 +62,9 @@ let resizeObserver: ResizeObserver | null = null
 
 const bedGroup = new THREE.Group()
 const objectGroup = new THREE.Group()
+/** The outline of the selected object, in its own group so nothing else has to be rebuilt when the
+ *  selection moves. */
+const selectionGroup = new THREE.Group()
 const layerGroup = new THREE.Group()
 const toolpathGroup = new THREE.Group()
 const markerGroup = new THREE.Group()
@@ -71,6 +83,11 @@ function publishDiagnostics() {
     near: camera ? camera.near : null,
     far: camera ? camera.far : null,
     bed: bedGroup.children.length,
+    selected: props.selected,
+    selection: selectionGroup.children.map((child) => {
+      const material = (child as THREE.LineSegments).material as THREE.LineBasicMaterial
+      return material?.color ? material.color.getHexString() : ''
+    }),
     objects: objectGroup.children.map((child) => {
       const mesh = child as THREE.Mesh
       const attribute = mesh.geometry?.getAttribute('position')
@@ -110,7 +127,7 @@ function buildGrid(bed: BedInfo | null) {
   const depth = bed ? bed.shape.reduce((m, p) => Math.max(m, p[1]), 0) : 200
   const geometry = new THREE.BufferGeometry()
   geometry.setAttribute('position', new THREE.BufferAttribute(gridLines(width, depth), 3))
-  gridGroup.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: 0x566276 })))
+  gridGroup.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: 0x6e7f96 })))
   // Between the plate (-0.2) and the outline (0): visible on the plate, hidden by nothing.
   gridGroup.position.z = -0.1
 }
@@ -141,6 +158,69 @@ function buildObjects(meshes: MeshInfo[]) {
     object.name = `object-${mesh.id}`
     objectGroup.add(object)
   }
+  paintSelection()
+}
+
+/** Selected object: a brighter body and a box drawn round it, which is how the wx canvas marks the
+ *  part the parameter panel is editing. A box rather than an edge outline on purpose: EdgesGeometry
+ *  on a tessellated model draws every facet boundary, which reads as noise, and costs a rebuild of
+ *  the whole edge set each time the selection moves. */
+function paintSelection() {
+  for (const child of objectGroup.children) {
+    const mesh = child as THREE.Mesh
+    const id = Number(mesh.name.replace('object-', ''))
+    const material = mesh.material as THREE.MeshStandardMaterial
+    const active = id === props.selected
+    material.emissive.set(active ? 0x552e00 : 0x000000)
+  }
+  disposeGroup(selectionGroup)
+  const picked = objectGroup.children.find((child) => child.name === `object-${props.selected}`) as
+    | THREE.Mesh
+    | undefined
+  if (!picked) return
+  const box = new THREE.Box3().setFromObject(picked)
+  // Grow it a hair so the box does not fight with the surface it wraps.
+  box.expandByScalar(0.4)
+  selectionGroup.add(new THREE.Box3Helper(box, 0xffd79a))
+}
+
+/** The object under the cursor, or null on empty canvas. Raycasting against the object group is what
+ *  the wx canvas does with its own picker; the mesh name carries the id the service uses. */
+const raycaster = new THREE.Raycaster()
+const cursor = new THREE.Vector2()
+
+function pick(clientX: number, clientY: number): number | null {
+  if (!renderer || !camera) return null
+  const rect = renderer.domElement.getBoundingClientRect()
+  if (rect.width === 0 || rect.height === 0) return null
+  cursor.x = ((clientX - rect.left) / rect.width) * 2 - 1
+  cursor.y = -((clientY - rect.top) / rect.height) * 2 + 1
+  raycaster.setFromCamera(cursor, camera)
+  const hit = raycaster.intersectObjects(objectGroup.children, false)[0]
+  if (!hit) return null
+  const id = Number(hit.object.name.replace('object-', ''))
+  return Number.isFinite(id) ? id : null
+}
+
+/** A press that turns into a drag orbits the camera and must not select anything, so the click is
+ *  measured against where the press landed; 5 px covers a shaky hand. */
+let pressed: { x: number; y: number } | null = null
+
+function onPointerDown(event: PointerEvent) {
+  if (event.button === 0) pressed = { x: event.clientX, y: event.clientY }
+}
+
+function onPointerUp(event: PointerEvent) {
+  if (event.button !== 0 || !pressed) return
+  const moved = Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y)
+  pressed = null
+  if (moved > 5) return
+  emit('select', pick(event.clientX, event.clientY))
+}
+
+function onContextMenu(event: MouseEvent) {
+  event.preventDefault()
+  emit('menu', { id: pick(event.clientX, event.clientY), x: event.clientX, y: event.clientY })
 }
 
 function buildLayers(preview: LayerPreview | null, showTravel: boolean) {  disposeGroup(layerGroup)
@@ -262,13 +342,13 @@ onMounted(() => {
   if (!host.value) return
   scene = new THREE.Scene()
   scene.background = new THREE.Color(0x14171c)
-  scene.add(bedGroup, objectGroup, layerGroup, toolpathGroup, markerGroup, gridGroup)
+  scene.add(bedGroup, objectGroup, selectionGroup, layerGroup, toolpathGroup, markerGroup, gridGroup)
 
   scene.add(new THREE.AmbientLight(0xffffff, 1.2))
   const key = new THREE.DirectionalLight(0xffffff, 2.0)
   key.position.set(120, -160, 220)
   scene.add(key)
-  const fill = new THREE.DirectionalLight(0x88aaff, 0.8)
+  const fill = new THREE.DirectionalLight(0xc2d4ea, 0.7)
   fill.position.set(-160, 120, 80)
   scene.add(fill)
 
@@ -284,6 +364,12 @@ onMounted(() => {
   controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true
   controls.dampingFactor = 0.08
+
+  // Pick and menu live on the host element: the canvas can be recreated by the renderer, the div
+  // cannot, so the listeners never outlive what they are attached to.
+  host.value.addEventListener('pointerdown', onPointerDown)
+  host.value.addEventListener('pointerup', onPointerUp)
+  host.value.addEventListener('contextmenu', onContextMenu)
 
   resizeObserver = new ResizeObserver(resize)
   resizeObserver.observe(host.value)
@@ -310,8 +396,12 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(frame)
   resizeObserver?.disconnect()
   controls?.dispose()
+  host.value?.removeEventListener('pointerdown', onPointerDown)
+  host.value?.removeEventListener('pointerup', onPointerUp)
+  host.value?.removeEventListener('contextmenu', onContextMenu)
   disposeGroup(bedGroup)
   disposeGroup(objectGroup)
+  disposeGroup(selectionGroup)
   disposeGroup(layerGroup)
   disposeGroup(toolpathGroup)
   disposeGroup(markerGroup)
@@ -333,6 +423,7 @@ watch(
   () => [props.seam, props.overhang, props.supports, props.meshes] as const,
   ([seam, overhang, supports, meshes]) => buildMarkers(seam, overhang, supports, meshes),
 )
+watch(() => props.selected, paintSelection)
 
 defineExpose({ fit })
 </script>
@@ -354,4 +445,12 @@ defineExpose({ fit })
   height: 100% !important;
 }
 </style>
+
+
+
+
+
+
+
+
 
