@@ -16,6 +16,7 @@
 // in `aria-label`, which is what a screen reader and the accessibility tree report.
 
 import { useI18n } from '../composables/i18n'
+import type { GizmoMode } from '../lib/gizmo'
 
 interface Tool {
   name: string
@@ -32,12 +33,23 @@ const props = defineProps<{
   onArrange: () => void
   onAddPlate: () => void
   onLoad: () => void
+  /** The manipulation handle set currently on the canvas; the matching button reads as pressed. */
+  gizmo: GizmoMode
+  onGizmo: (mode: GizmoMode) => void
 }>()
 
 const { t } = useI18n()
 
+/** Pressing the active mode again puts the handles away, the way the wx toggle buttons behave. */
+function toggle(mode: Exclude<GizmoMode, null>) {
+  props.onGizmo(props.gizmo === mode ? null : mode)
+}
+
 const tools: Tool[] = [
-  { name: 'add', key: 'tool.add', run: props.onLoad },
+  { name: 'move', key: 'tool.move', run: () => toggle('move') },
+  { name: 'rotate', key: 'tool.rotate', run: () => toggle('rotate') },
+  { name: 'scale', key: 'tool.scale', run: () => toggle('scale') },
+  { name: 'add', key: 'tool.add', run: props.onLoad, divider: true },
   { name: 'addplate', key: 'tool.addplate', run: props.onAddPlate },
   { name: 'orient', key: 'tool.orient', needs: 'object.orient' },
   { name: 'arrange', key: 'tool.arrange', run: props.onArrange },
@@ -51,6 +63,9 @@ const tools: Tool[] = [
 /** One entry per tool: stroke paths on a 16×16 grid, so every icon shares the same weight and
  *  optical size. */
 const icons: Record<string, string[]> = {
+  move: ['M8 1.6v12.8', 'M1.6 8h12.8', 'M6.4 3.2L8 1.6l1.6 1.6', 'M6.4 12.8L8 14.4l1.6-1.6', 'M3.2 6.4L1.6 8l1.6 1.6', 'M12.8 6.4L14.4 8l-1.6 1.6'],
+  rotate: ['M13 8a5 5 0 1 1-1.7-3.8', 'M13.2 1.8v3.4h-3.4'],
+  scale: ['M2 14V6', 'M2 14h8', 'M2 14l5.4-5.4', 'M9.4 2h4.6v4.6'],
   add: ['M2.5 1.5h11a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1z', 'M8 5v6', 'M5 8h6'],
   addplate: ['M1.5 10.4l6.5 3 6.5-3', 'M1.5 6.2l6.5-3 6.5 3-6.5 3z', 'M12.6 1.2v3.2', 'M11 2.8h3.2'],
   orient: ['M8 1.6l5.2 2.9v6L8 13.6l-5.2-2.9v-6z', 'M8 7.6v6', 'M8 7.6l5.2-2.9', 'M8 7.6L2.8 4.7'],
@@ -81,10 +96,11 @@ function tip(tool: Tool): string {
       <div v-if="tool.divider" class="tool-divider" />
       <button
         class="tool"
-        :class="{ todo: !!tool.needs }"
+        :class="{ todo: !!tool.needs, active: gizmo === tool.name }"
         :disabled="!tool.run"
         :title="tip(tool)"
         :aria-label="t(tool.key)"
+        :aria-pressed="gizmo === tool.name"
         :data-tool="tool.name"
         @click="tool.run?.()"
       >
@@ -149,6 +165,13 @@ function tip(tool: Tool): string {
   background: #1b1d22;
   border-color: #2a2e36;
   cursor: not-allowed;
+}
+
+/* A pressed manipulation mode, so the canvas state has a visible owner in the toolbar. */
+.tool.active {
+  color: #0f1114;
+  background: #4ca3e0;
+  border-color: #63b6f0;
 }
 
 .tool-divider {

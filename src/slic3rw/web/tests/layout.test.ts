@@ -160,6 +160,36 @@ describe('the G-code view column', () => {
     const wrapper = mount(PreviewBar, { props: props as never })
     expect(wrapper.classes()).not.toContain('column')
   })
+
+  // An empty G-code view is where the wx tab would also have nothing to draw, so it says what is
+  // missing and carries the button that fixes it rather than leaving a blank plate.
+  it('offers the slice when there is no G-code yet', async () => {
+    const wrapper = mount(PreviewBar, { props: { ...props, gcodePath: '' } as never })
+    expect(wrapper.find('[data-control="preview-empty"]').exists()).toBe(true)
+    await wrapper.find('[data-action="slice-here"]').trigger('click')
+    expect(wrapper.emitted('slice')).toHaveLength(1)
+  })
+
+  it('prints the numbers the wx statistics box prints, in hours and metres', () => {
+    const wrapper = mount(PreviewBar, {
+      props: {
+        ...props,
+        statistics: {
+          time_seconds: 5400,
+          filament_length_mm: 12345,
+          filament_volume_mm3: 29800,
+          travel_mm: 4200,
+          per_extruder: [],
+        },
+      } as never,
+    })
+    const stats = wrapper.find('[data-control="preview-stats"]')
+    expect(stats.exists()).toBe(true)
+    expect(stats.text()).toContain('1h 30m')
+    expect(stats.text()).toContain('12.35 m')
+    expect(stats.text()).toContain('29.8 cm³')
+    expect(stats.text()).toContain('4.20 m')
+  })
 })
 
 describe('the status line', () => {

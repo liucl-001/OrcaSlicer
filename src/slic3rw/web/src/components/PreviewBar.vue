@@ -15,7 +15,7 @@
 // Unlike the first cut of this bar, the legend is now built from the roles the sliced result really
 // contains (toolpath.preview reports them), and clicking an entry hides that role — the same thing
 // the wx legend's checkboxes do.
-import type { GcodeThumbnail, LayerPreview, ToolpathPreview } from '../lib/slicer'
+import type { GcodeStatistics, GcodeThumbnail, LayerPreview, ToolpathPreview } from '../lib/slicer'
 import { legendFor } from '../lib/roles'
 import type { PreviewKind } from '../composables/workbench'
 import { useI18n } from '../composables/i18n'
@@ -36,6 +36,7 @@ const props = defineProps<{
   phase: string
   idle: boolean
   gcodePath: string
+  statistics?: GcodeStatistics | null
   /** Stack the controls down the left of the G-code view instead of along the bottom. */
   column?: boolean
 }>()
@@ -49,6 +50,7 @@ const emit = defineEmits<{
   (e: 'overhang'): void
   (e: 'supports'): void
   (e: 'off'): void
+  (e: 'slice'): void
   (e: 'toggle-role', id: number): void
 }>()
 
@@ -72,10 +74,46 @@ const modes: { id: PreviewKind; key: string }[] = [
 
 const legend = () => legendFor(props.toolpath?.roles ?? [])
 const dataUri = (thumb: GcodeThumbnail) => `data:${thumb.mime ?? 'image/png'};base64,${thumb.base64 ?? ''}`
+
+/** Print time as the wx statistics box writes it: hours and minutes, not seconds. */
+function duration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '—'
+  const total = Math.round(seconds / 60)
+  const hours = Math.floor(total / 60)
+  const minutes = total % 60
+  return hours > 0 ? `${hours}h ${String(minutes).padStart(2, '0')}m` : `${minutes}m`
+}
+
+/** Millimetres of filament in metres, and its volume in cm³ — the two figures that make a spool
+ *  estimate possible without pretending to know the material's density. */
+const metres = (mm: number) => `${(mm / 1000).toFixed(2)} m`
+const cubic = (mm3: number) => `${(mm3 / 1000).toFixed(1)} cm³`
+
+/** Filament as the wx box writes it: grams when the material declares a density, and always the
+ *  length, because that is what tells you whether the spool has enough left. */
+function filamentText(stats: GcodeStatistics): string {
+  const length = metres(stats.filament_length_mm)
+  return stats.filament_weight_g !== undefined ? `${stats.filament_weight_g.toFixed(1)} g · ${length}` : length
+}
 </script>
 
 <template>
   <footer class="previewbar" :class="{ column }">
+    <!-- Nothing sliced yet: the canvas already says so in the middle, so the rail only carries the
+         button that fixes it. -->
+    <div v-if="!gcodePath" class="empty" data-control="preview-empty">
+      <button class="chip" :disabled="busy" data-action="slice-here" @click="emit('slice')">
+        {{ t('preview.slice') }}
+      </button>
+    </div>
+
+    <!-- The statistics box from the wx Preview tab. -->
+    <dl v-else-if="statistics" class="stats" data-control="preview-stats">
+      <div><dt>{{ t('stats.time') }}</dt><dd>{{ duration(statistics.time_seconds) }}</dd></div>
+      <div><dt>{{ t('stats.filament') }}</dt><dd>{{ filamentText(statistics) }}</dd></div>
+      <div><dt>{{ t('stats.volume') }}</dt><dd>{{ cubic(statistics.filament_volume_mm3) }}</dd></div>
+      <div><dt>{{ t('stats.travel') }}</dt><dd>{{ metres(statistics.travel_mm) }}</dd></div>
+    </dl>
     <div class="slider" v-if="kind === 'toolpath' && toolpath">
       <span class="label">{{ t('preview.layers', { current: layerLimit, total: toolpath.layer_count }) }}</span>
       <input
@@ -341,5 +379,46 @@ const dataUri = (thumb: GcodeThumbnail) => `data:${thumb.mime ?? 'image/png'};ba
 .previewbar.column .thumb img {
   width: 100%;
   height: 132px;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+  color: #8b95a3;
+}
+
+.empty p {
+  margin: 0;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(64px, auto));
+  gap: 4px 14px;
+  margin: 0;
+  font-size: 11px;
+}
+
+.previewbar.column .stats {
+  grid-template-columns: 1fr;
+  gap: 2px;
+}
+
+.stats div {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+
+.stats dt {
+  color: #77808d;
+}
+
+.stats dd {
+  margin: 0;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
 }
 </style>

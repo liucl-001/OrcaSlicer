@@ -50,6 +50,9 @@ const props = defineProps<{
   /** Which handle set the object gizmo shows: the wx manipulation gizmo in move, rotate or scale
    *  mode. Null hides it. */
   gizmo: GizmoMode
+  /** The G-code view draws the toolpath alone: the wx Preview tab hides the objects, because a
+   *  solid model on top of the paths hides the very thing the tab exists to show. */
+  hideObjects?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -120,17 +123,51 @@ function publishDiagnostics() {
       const attribute = mesh.geometry?.getAttribute('position')
       mesh.geometry?.computeBoundingBox()
       const box = mesh.geometry?.boundingBox
+      // Where the middle of this part sits on screen, in the 1000×1000 window coordinates the
+      // automation surface addresses points with. It makes "click the part" verifiable instead of
+      // guessed, and it is what a person sees.
+      const screen = box && camera
+        ? (() => {
+            const rect = host.value?.getBoundingClientRect()
+            if (!rect || !window.innerWidth || !window.innerHeight) return null
+            const centre = box.getCenter(new THREE.Vector3())
+            centre.x += mesh.position.x
+            centre.y += mesh.position.y
+            centre.z += mesh.position.z
+            const p = centre.project(camera)
+            const x = rect.left + (p.x + 1) / 2 * rect.width
+            const y = rect.top + (1 - p.y) / 2 * rect.height
+            return [round(x / window.innerWidth * 1000), round(y / window.innerHeight * 1000)]
+          })()
+        : null
       return {
         vertices: attribute ? attribute.count : -1,
         min: box ? [round(box.min.x), round(box.min.y), round(box.min.z)] : null,
         max: box ? [round(box.max.x), round(box.max.y), round(box.max.z)] : null,
+        position: [round(mesh.position.x), round(mesh.position.y), round(mesh.position.z)],
+        screen,
       }
     }),
 
     layers: layerGroup.children.length,
+    toolpath: toolpathGroup.children.length,
+    objectsVisible: objectGroup.visible,
+    // Every group with its visibility, so a part showing up in the G-code view can be traced to the
+    // group that drew it instead of guessed from the picture.
+    groups: {
+      bed: [bedGroup.visible, bedGroup.children.length],
+      objects: [objectGroup.visible, objectGroup.children.length],
+      selection: [selectionGroup.visible, selectionGroup.children.length],
+      layers: [layerGroup.visible, layerGroup.children.length],
+      toolpath: [toolpathGroup.visible, toolpathGroup.children.length],
+      markers: [markerGroup.visible, markerGroup.children.length],
+      grid: [gridGroup.visible, gridGroup.children.length],
+    },
     gizmo: gizmo
       ? {
           mode: props.gizmo,
+          attached: proxy.parent != null,
+          proxy: [round(proxy.position.x), round(proxy.position.y), round(proxy.position.z)],
           centre: camera
             ? (() => {
                 const p = proxy.position.clone().project(camera)
@@ -270,11 +307,23 @@ function pointOnPlane(clientX: number, clientY: number, plane: THREE.Plane): THR
   return raycaster.ray.intersectPlane(plane, point) ? point : null
 }
 
+/** Where a right press started, so a pan that ends off the object does not also open the menu.
+ *  The wx canvas behaves the same way: right-drag pans, right-click (without moving) asks for the
+ *  menu. */
+let rightPress: { x: number; y: number } | null = null
+
 function onPointerDown(event: PointerEvent) {
+  if (event.button === 2) {
+    rightPress = { x: event.clientX, y: event.clientY }
+    return
+  }
   if (event.button !== 0) return
   pressed = { x: event.clientX, y: event.clientY }
 
-  if (props.gizmo !== 'move' || props.selected === null) return
+  if (props.selected === null) return
+  // Grabbing the body always slides it, whatever handle mode is on — the same as the wx canvas,
+  // where the handles are for exact numbers and the body is dragged directly. Turning the body drag
+  // into a rotate or scale would be a gesture nobody can aim.
   if (pick(event.clientX, event.clientY) !== props.selected) return
   const mesh = selectedMesh()
   if (!mesh) return
@@ -283,12 +332,25 @@ function onPointerDown(event: PointerEvent) {
   const grab = pointOnPlane(event.clientX, event.clientY, plane)
   if (!grab) return
   sliding = { mesh, plane, grab, moved: new THREE.Vector3() }
-  // The camera must not orbit while a part is being slid.
-  if (controls) controls.enabled = false
+  // Capture the pointer: a release outside the canvas still arrives here. Without this the slide
+  // never ends — the part keeps following the cursor and the orbit stays disabled, which is exactly
+  // how "the camera stopped working and the model chases the mouse" happens.
+  try {
+    host.value?.setPointerCapture(event.pointerId)
+  } catch {
+    // A pointer that cannot be captured (a synthetic event in a test) still works through the
+    // window-level release listener below.
+  }
 }
 
 function onPointerMove(event: PointerEvent) {
   if (!sliding) return
+  // Belt and braces: if the button is no longer down, the slide is over even when no release event
+  // reached us. Nothing may move the part while the mouse button is up.
+  if ((event.buttons & 1) === 0) {
+    finishSlide(true)
+    return
+  }
   const point = pointOnPlane(event.clientX, event.clientY, sliding.plane)
   if (!point) return
   sliding.moved.set(point.x - sliding.grab.x, point.y - sliding.grab.y, 0)
@@ -297,22 +359,38 @@ function onPointerMove(event: PointerEvent) {
   selectionGroup.position.copy(sliding.moved)
 }
 
+/** End a slide. `commit` sends the measured move to the service; a cancelled pointer rolls the mesh
+ *  back instead. Either way the camera comes back on. */
+function finishSlide(commit: boolean) {
+  if (!sliding) return
+  const moved = sliding.moved.clone()
+  sliding = null
+  selectionGroup.position.set(0, 0, 0)
+  pressed = null
+  if (!commit) {
+    const mesh = selectedMesh()
+    if (mesh) mesh.position.set(0, 0, 0)
+    return
+  }
+  const delta = dragDelta(
+    'move',
+    { position: [0, 0, 0], rotationZ: 0, scale: 1 },
+    { position: [moved.x, moved.y, 0], rotationZ: 0, scale: 1 },
+  )
+  if (delta) emit('transform', delta)
+  // A slide ends with a pointerup, and the click that follows it must not re-pick.
+  handleDragged = true
+  setTimeout(() => { handleDragged = false }, 0)
+}
+
 function onPointerUp(event: PointerEvent) {
   if (sliding) {
-    const moved = sliding.moved.clone()
-    sliding = null
-    if (controls) controls.enabled = true
-    selectionGroup.position.set(0, 0, 0)
-    pressed = null
-    const delta = dragDelta(
-      'move',
-      { position: [0, 0, 0], rotationZ: 0, scale: 1 },
-      { position: [moved.x, moved.y, 0], rotationZ: 0, scale: 1 },
-    )
-    if (delta) emit('transform', delta)
-    // A slide ends with a pointerup, and the click that follows it must not re-pick.
-    handleDragged = true
-    setTimeout(() => { handleDragged = false }, 0)
+    try {
+      host.value?.releasePointerCapture(event.pointerId)
+    } catch {
+      // Already released, or never captured.
+    }
+    finishSlide(true)
     return
   }
   if (event.button !== 0 || !pressed) return
@@ -325,8 +403,21 @@ function onPointerUp(event: PointerEvent) {
   emit('select', pick(event.clientX, event.clientY))
 }
 
+/** A pointer taken away (touch cancelled, the window lost focus): end the slide without committing. */
+function onPointerCancel() {
+  if (sliding) finishSlide(false)
+  pressed = null
+  rightPress = null
+}
+
 function onContextMenu(event: MouseEvent) {
   event.preventDefault()
+  // A right-drag is a pan; only a right-click that stayed put asks for the menu.
+  if (rightPress) {
+    const moved = Math.hypot(event.clientX - rightPress.x, event.clientY - rightPress.y)
+    rightPress = null
+    if (moved > 4) return
+  }
   emit('menu', { id: pick(event.clientX, event.clientY), x: event.clientX, y: event.clientY })
 }
 
@@ -496,8 +587,8 @@ function ensureGizmo() {
 
   gizmo.addEventListener('dragging-changed', (event) => {
     const dragging = (event as unknown as { value: boolean }).value
-    // Orbiting while a handle is being dragged would move the handle out from under the pointer.
-    if (controls) controls.enabled = !dragging
+    // The left button no longer orbits, so a handle drag never fights the camera and the controls
+    // can be left alone entirely.
     if (dragging) beginDrag()
     else {
       finishDrag()
@@ -603,6 +694,9 @@ onMounted(() => {
   scene = new THREE.Scene()
   scene.background = new THREE.Color(0x14171c)
   scene.add(bedGroup, objectGroup, selectionGroup, layerGroup, toolpathGroup, markerGroup, gridGroup)
+  // The handle proxy has to be in the graph before TransformControls can attach to it: three refuses
+  // to drive an object it cannot find in the scene, and the refusal is one console error per frame.
+  scene.add(proxy)
 
   scene.add(new THREE.AmbientLight(0xffffff, 1.2))
   const key = new THREE.DirectionalLight(0xffffff, 2.0)
@@ -624,14 +718,34 @@ onMounted(() => {
   controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true
   controls.dampingFactor = 0.08
+  // Same button assignment as the wx canvas: the left button belongs to picking and dragging parts,
+  // the right button orbits and the middle one pans. Leaving the left button on orbit makes every
+  // drag a fight between the camera and the part under the pointer.
+  controls.mouseButtons = {
+    LEFT: null,
+    MIDDLE: THREE.MOUSE.PAN,
+    RIGHT: THREE.MOUSE.ROTATE,
+  }
   ensureGizmo()
 
   // Pick and menu live on the host element: the canvas can be recreated by the renderer, the div
   // cannot, so the listeners never outlive what they are attached to.
-  host.value.addEventListener('pointerdown', onPointerDown)
+  //
+  // `pointerdown` runs in the capture phase on purpose. OrbitControls listens on the canvas, which is
+  // a child of this host, so a bubbling listener here would run *after* the controls have already
+  // begun an orbit. Switching the controls off afterwards left them mid-gesture: their own pointerup
+  // then bailed out early because the controls were disabled, the orbit state was never cleared, and
+  // from then on the camera followed the bare mouse. Capturing first means the controls see the
+  // press while already disabled and never start an orbit at all.
+  host.value.addEventListener('pointerdown', onPointerDown, true)
   host.value.addEventListener('pointermove', onPointerMove)
   host.value.addEventListener('pointerup', onPointerUp)
+  host.value.addEventListener('pointercancel', onPointerCancel)
   host.value.addEventListener('contextmenu', onContextMenu)
+  // A release outside the canvas (or one the webview swallows) must still end a slide, or the camera
+  // stays locked and the part keeps following the cursor.
+  window.addEventListener('pointerup', onPointerUp)
+  window.addEventListener('pointercancel', onPointerCancel)
 
   resizeObserver = new ResizeObserver(resize)
   resizeObserver.observe(host.value)
@@ -662,10 +776,13 @@ onBeforeUnmount(() => {
   gizmo = null
   gizmoRoot = null
   controls?.dispose()
-  host.value?.removeEventListener('pointerdown', onPointerDown)
+  host.value?.removeEventListener('pointerdown', onPointerDown, true)
   host.value?.removeEventListener('pointermove', onPointerMove)
   host.value?.removeEventListener('pointerup', onPointerUp)
+  host.value?.removeEventListener('pointercancel', onPointerCancel)
   host.value?.removeEventListener('contextmenu', onContextMenu)
+  window.removeEventListener('pointerup', onPointerUp)
+  window.removeEventListener('pointercancel', onPointerCancel)
   disposeGroup(bedGroup)
   disposeGroup(objectGroup)
   disposeGroup(selectionGroup)
@@ -679,7 +796,19 @@ onBeforeUnmount(() => {
 })
 
 watch(() => props.bed, (bed) => { buildBed(bed); buildGrid(bed); fit() }, { immediate: true })
-watch(() => props.meshes, (meshes) => { buildObjects(meshes); fit(); syncGizmo() }, { deep: false })
+// Refit only when the set of objects changes. Selecting a part, moving it, or a state refresh that
+// repeats the same objects must leave the camera where the user put it — the wx canvas never jumps
+// back to a default view because you clicked something.
+let lastObjectKey = ''
+watch(() => props.meshes, (meshes) => {
+  buildObjects(meshes)
+  const key = meshes.map((mesh) => mesh.id).join(',')
+  if (key !== lastObjectKey) {
+    lastObjectKey = key
+    fit()
+  }
+  syncGizmo()
+}, { deep: false })
 watch(() => [props.layers, props.showTravel] as const, ([layers, travel]) => buildLayers(layers, travel))
 watch(
   () => [props.toolpath, props.toolpathLimit, props.roleVisible] as const,
@@ -693,6 +822,7 @@ watch(
 watch(() => props.selected, () => { paintSelection(); syncGizmo() })
 watch(() => props.gizmo, syncGizmo)
 watch(() => props.showGrid, (on) => { gridGroup.visible = on }, { immediate: true })
+watch(() => props.hideObjects, (hide) => { objectGroup.visible = !hide }, { immediate: true })
 
 // The view buttons and the keyboard both drive the camera from outside.
 defineExpose({ fit, view })

@@ -403,3 +403,43 @@ wx）、`pluginhost`（PSL）、`slic3rw_studio`（PSL，含 transport 与 web�
 **取证方式**：壳新增 `--capture-stage=<prepare|preview|device>`，导航完成后用 `ExecuteScript` 点一下对应页签再截图——点的就是页面上的按钮，页面不需要为截图开后门。三张图（`studio_prepare.png` / `studio_preview.png` / `studio_device.png`）分别证明：准备页画布铺满、盘条在画布下、顶栏有"文件"；预览页左侧是 G-code 控制列、画布无建模工具列；设备页整屏只有机器列表与耗材槽。
 
 **测试**：`tests/layout.test.ts` 12 例——`FileMenu` 默认收起、展开后三处路径与四个动词齐备、路径写回工作台、执行后自动收起、忙碌全禁用、点外部收起；`PlateBar` 行/列两态同源；`PreviewBar` 列态含滑块、缩略图与五个模式、无 `column` 时仍是底横条；状态行与设备页不变。
+
+---
+
+## D-028 画布指针状态收口；G-code 视图一进去就有东西
+
+**三条 bug 是同一类错：状态开在事件里，却指望事件一定回来收。**
+
+1. **右键拖不动、鼠标一动对象就跟着动**：`Viewport.vue` 在 `pointerdown` 上建立 `sliding` 并关掉 `OrbitControls`，但 `pointerup` 只挂在画布 div 上。指针在画布外松开，事件根本不回来 → `sliding` 永不清空、相机永久禁用。于是右键平移死在 OrbitControls 被关，左键松手后模型继续跟着光标跑。**修法**：`setPointerCapture` 让画布外的释放也回到画布；`pointermove` 首行用 `(event.buttons & 1) === 0` 兜底结束；加 `pointercancel`；window 级 `pointerup`/`pointercancel` 兜底；收尾统一走 `finishSlide(commit)`——`commit=false` 时把 mesh 位置回滚且不发 RPC。
+2. **右键菜单与平移抢事件**：右键按下记起点，`contextmenu` 时若位移 > 4px 就当作平移，不弹菜单。与 wx 画布的手感一致：右键拖动是平移，右键点一下才是菜单。
+3. **点了预览页几乎没变化**：预览页旧行为是"点按钮才加载"，wx 则是**按下页签就看得见结果**。**修法**：`App.vue` 监听页签，切到预览即 `enterPreview()`——有 G-code 就拉工具路径 + 统计 + 内嵌缩略图，没有就明说"尚无 G-code"并在同一块里给"先切片"按钮（对应 wx 空预览的提示，而不是一块空白床板）。
+
+**服务端新增 `gcode.statistics`**：wx 预览右下那三个数字（时间/耗材/行程）此前服务端没有来源。实现读解析好的 `GCodeProcessorResult`：`print_statistics.modes[Normal].time` 给时间，累加 extrude 段的 `delta_extruder` 得长度、`delta_extruder * mm3_per_mm` 得体积并按挤出机分组，`total_travel_distance` 给空驶。返回 `{time_seconds, filament_length_mm, filament_volume_mm3, travel_mm, per_extruder[]}`。
+
+**展示口径**：时间按 wx 的写法折成 `1h 30m`；耗材给米与 cm³，不折算克数——克数要材料密度，宁可少一个数字也不猜。新增 i18n 键 `stats.time|filament|volume|travel`、`preview.slice`（21 种其它语言回落英文，与既有代价一致）。
+
+**测试**：`tests/layout.test.ts` 增 2 例——无 G-code 时出现 `preview-empty` 且按钮发 `slice`；有统计时按 `1h 30m / 12.35 m / 29.8 cm³ / 4.20 m` 渲染。全套 147 例通过。
+
+### 补充：鼠标键位与"相机跟着裸鼠标转"的真正根因
+
+上面第 1 条的修法只堵住了「事件不回来」，没堵住另一半。实测复现出：**左键松手之后，指针只是移动（`buttons === 0`）也会转相机**。根因在 OrbitControls 自己：它在 `pointerdown` 时把 `pointermove` 挂到 document 上，在 `pointerup` 里摘掉；可一旦 `enabled` 在按下期间被置 false，它的 `pointerup` 处理会**提前 return，跳过了摘监听与清状态**。那个残留监听把此后每一个 `pointermove` 都当成拖拽继续旋转。于是：
+
+- 关闭 `enabled` 换取"拖动零件时不转相机"，代价是永久写坏了控制器的状态机；
+- 重建 `OrbitControls` 也不行——旧实例挂在 document 上的监听不在 `dispose()` 的清理范围里。
+
+**定案：不碰 `enabled`，改按 wx 画布的键位分工。**
+
+| 按键 | 行为 |
+| --- | --- |
+| 左键 | 拾取、拖动零件本体、拖手柄；**永不轨道旋转** |
+| 右键 | 轨道旋转（位移 > 4px 时不弹右键菜单） |
+| 中键 | 平移 |
+| 滚轮 | 缩放 |
+
+`controls.mouseButtons = {LEFT: null, MIDDLE: PAN, RIGHT: ROTATE}`。左键从轨道控制里摘出去以后，"拖零件"与"转相机"不再抢同一个手势，也不再需要禁用控制器，残留状态这条路径不存在了。
+
+另：**抓住零件本体就平移，不管当前是哪个手柄模式**（移动/旋转/缩放都一样）——与 wx 画布一致，手柄只用于精确数值。原来只在 `gizmo === 'move'` 时才允许滑动，是照着"手柄模式"想当然，用户选中零件直接拖会毫无反应。
+
+**为可验证性加的诊断字段**（`Viewport` 写到 `.viewport[data-viewer]`）：`objects[].screen`（该零件中心在**窗口** 1000×1000 坐标里的位置，点选命中可被脚本精确复现，不用猜坐标）、`objects[].position`、`toolpath`（G-code 段数）、`objectsVisible`，以及 `groups`（每个渲染组的可见性与子项数——"预览页还画着东西"这类现象能直接查出是哪个组画的，而不是看图猜）。
+
+**浏览器侧验证**（内置浏览器 + CDP 真实指针事件）：点选 `selection=['ffd79a']`；点选后拖动零件 bbox 由 `(147.9, 53.4)` 移到 `(108.7, 68.7)` 而 `camera` 不变；左键拖画布 `camera` 不变；连续 3 次裸悬停 `camera` 恒为 `[435.6,-341.6,355.6]`；预览页 `objectsVisible=false`、`toolpath=8` 段、层滑块 178→40 时 `toolpath` 由 8 段降为 6 段且读数变为「第 40 / 178 层 · Z 8.00 mm」。合成 `PointerEvent` **不能**用来测这些：OrbitControls 在 `pointerdown` 里调 `setPointerCapture`，合成事件会抛错并中断后续注册，必须用 CDP 的真实指针事件。

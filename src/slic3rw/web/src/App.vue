@@ -19,7 +19,7 @@
 //
 // The path fields stand in for the wx file dialogs: a page cannot open a native file picker for a
 // path on the service's disk, so a path is typed until the service grows a browse endpoint.
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Notifications from './components/Notifications.vue'
 import ContextMenu from './components/ContextMenu.vue'
 import DevicePage from './components/DevicePage.vue'
@@ -82,6 +82,12 @@ onMounted(() => {
   wb.start()
   window.addEventListener('keydown', onKey)
 })
+
+// Opening the G-code tab loads what it draws, the way pressing the tab in the wx app shows the
+// result immediately instead of an empty plate waiting for a button.
+watch(onPreview, (now) => {
+  if (now) void wb.enterPreview()
+})
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </script>
 
@@ -128,8 +134,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             :phase="wb.phase.value"
             :idle="wb.idle.value"
             :gcode-path="wb.gcodePath.value"
+            :statistics="wb.statistics.value"
             @update:layer-limit="wb.layerLimit.value = $event"
             @update:show-travel="wb.showTravel.value = $event"
+            @slice="wb.slice"
             @layers="wb.showLayers"
             @toolpath="wb.showToolpath"
             @seam="wb.showSeam"
@@ -155,6 +163,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               :selected="wb.selected.value"
               :show-grid="grid"
               :gizmo="wb.gizmo.value"
+              :hide-objects="onPreview"
               @select="wb.selectObject"
               @menu="wb.openMenu"
               @transform="wb.applyTransform"
@@ -165,11 +174,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               :on-arrange="wb.arrange"
               :on-add-plate="wb.addPlate"
               :on-load="wb.loadModel"
+              :gizmo="wb.gizmo.value"
+              :on-gizmo="wb.setGizmo"
             />
             <ObjectBar
               v-if="!onPreview && wb.selected.value !== null"
               :mode="wb.gizmo.value"
-              @mode="wb.gizmo.value = $event"
+              @mode="wb.setGizmo"
             />
             <ViewBar :grid="grid" @view="setView" @grid="grid = $event" />
             <div class="stage-label">{{ t(`app.stage.${wb.stage.value}`) }}</div>

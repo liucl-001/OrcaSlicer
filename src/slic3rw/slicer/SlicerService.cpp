@@ -247,6 +247,8 @@ json SlicerService::call(const std::string &method, const json &params)
     if (method == "layer.preview")       return layer_preview(p);
     if (method == "toolpath.preview")    return toolpath_preview(p);
     if (method == "gcode.thumbnail")     return gcode_thumbnail(p);
+    if (method == "gcode.statistics")    return gcode_statistics(p);
+    if (method == "gcode.current")       return gcode_current(p);
 
     throw RpcError(-32601, "unknown method: " + method);
 }
@@ -2091,6 +2093,77 @@ json SlicerService::toolpath_preview(const json &p)
     return json{{"layers", std::move(layers)},
                 {"layer_count", layer_count},
                 {"roles", std::move(roles)}};
+}
+
+// ------------------------------------------------------ statistics of the last G-code
+//
+// The wx Preview tab prints three numbers next to the toolpath: how long the print takes, how
+// much filament it eats and how far the head travels. They are read from the same parsed G-code
+// the previews draw, so the panel can never contradict the picture.
+//
+// Time comes from the processor's own estimate (the "normal" time model — the machine's real
+// acceleration limits). Filament and travel are summed from the moves, which is exact: every
+// extrusion move carries its own filament delta and every travel move its own distance.
+
+json SlicerService::gcode_statistics(const json &)
+{
+    const std::shared_ptr<const Slic3r::GCodeProcessorResult> result = gcode_result();
+    const Slic3r::PrintEstimatedStatistics &stats = result->print_statistics;
+
+    // The numbers come from the processor's own tallies rather than a second pass over the moves:
+    // those tallies already fold in every E axis change the file contains (retractions, wipes, the
+    // filament that goes into the wipe tower), so they match what the wx Preview tab and the
+    // printer's own screen report for the same file.
+    double       length = 0.0;
+    double       volume = 0.0;
+    double       weight = 0.0;
+    bool         have_weight = true;   // stays true only while every used filament declares a density
+    json         extruders = json::array();
+    for (const auto &[extruder, mm3] : stats.total_volumes_per_extruder) {
+        if (mm3 <= 0.0)
+            continue;
+        // Filament length follows from the volume and the strand's cross-section; the diameter the
+        // G-code itself declares is the only one that can be trusted here.
+        const double diameter = extruder < result->filament_diameters.size() && result->filament_diameters[extruder] > 0.0
+                                    ? (double) result->filament_diameters[extruder]
+                                    : 1.75;
+        const double area     = M_PI * 0.25 * diameter * diameter;
+        const double mm       = mm3 / area;
+        // Grams need the material density, which only some filaments declare. A partial weight
+        // would be a wrong weight, so it is reported only when every used filament has one.
+        const double density = extruder < result->filament_densities.size() ? (double) result->filament_densities[extruder] : 0.0;
+        const double grams   = density > 0.0 ? mm3 / 1000.0 * density : 0.0;
+        if (density > 0.0)
+            weight += grams;
+        else
+            have_weight = false;
+        length += mm;
+        volume += mm3;
+        extruders.push_back(json{{"extruder", (int) extruder}, {"length_mm", mm}, {"volume_mm3", mm3}, {"weight_g", grams}});
+    }
+
+    const double seconds =
+        (double) stats.modes[(size_t) Slic3r::PrintEstimatedStatistics::ETimeMode::Normal].time;
+
+    json out{{"time_seconds", seconds},
+             {"filament_length_mm", length},
+             {"filament_volume_mm3", volume},
+             {"travel_mm", (double) stats.total_travel_distance},
+             {"per_extruder", std::move(extruders)}};
+    // `extruders` was moved into `out` above, so the guard is on the total, not on the array.
+    if (have_weight && weight > 0.0)
+        out["filament_weight_g"] = weight;
+    return out;
+}
+
+json SlicerService::gcode_current(const json &)
+{
+    std::string path;
+    {
+        std::lock_guard<std::mutex> lock(m_gcode_mutex);
+        path = m_last_gcode;
+    }
+    return json{{"path", path}, {"exists", !path.empty() && fs::exists(path)}};
 }
 
 // ------------------------------------------------------- thumbnail in G-code

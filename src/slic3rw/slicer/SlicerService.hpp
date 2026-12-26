@@ -153,8 +153,14 @@ private:
     nlohmann::json layer_preview(const nlohmann::json &p);
     nlohmann::json toolpath_preview(const nlohmann::json &p);
 
+    // The numbers the wx Preview tab prints: estimated time, filament, travel. Read from the same
+    // parsed G-code the previews draw from, so the panel cannot disagree with the toolpath.
+    nlohmann::json gcode_statistics(const nlohmann::json &p);
     // The picture the slicer embedded in the G-code, read back out of it.
     nlohmann::json gcode_thumbnail(const nlohmann::json &p);
+    // Whether this service holds a sliced result, and where it is. A freshly opened panel has no
+    // local memory of a slice, so the G-code view asks this before deciding there is nothing to draw.
+    nlohmann::json gcode_current(const nlohmann::json &p);
 
     // Parses (or returns the cached) result for the last G-code this service
     // produced. Throws when nothing has been sliced yet.

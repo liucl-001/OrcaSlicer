@@ -15,6 +15,7 @@ import {
   type DocumentState,
   type FilamentSlot,
   type FilamentSlots,
+  type GcodeStatistics,
   type GcodeThumbnail,
   type LayerPreview,
   type MeshInfo,
@@ -75,6 +76,11 @@ export function useWorkbench() {
   /** Which gizmo handles are on the canvas, and with it which drag the user is about to make. */
   const gizmo = ref<GizmoMode>(null)
 
+  /** Pick the handle set, or put it away when the same mode is chosen twice. */
+  function setGizmo(mode: GizmoMode) {
+    gizmo.value = mode
+  }
+
   const idle = ref(true)
   const percent = ref(0)
   const phase = ref('')
@@ -89,6 +95,7 @@ export function useWorkbench() {
   const toolpath = ref<ToolpathPreview | null>(null)
   const roleVisible = ref<Record<number, boolean>>({})
   const thumbnail = ref<GcodeThumbnail | null>(null)
+  const statistics = ref<GcodeStatistics | null>(null)
   const seam = ref<SeamPreview | null>(null)
   const overhangFaces = ref<Record<number, number[]> | null>(null)
   const supports = ref<SupportVolume[]>([])
@@ -694,6 +701,7 @@ export function useWorkbench() {
       // carries.
       stage.value = 'preview'
       await showToolpath()
+      await loadStatistics()
       await loadThumbnail()
     } catch (e) {
       fail(e)
@@ -749,6 +757,41 @@ export function useWorkbench() {
     } catch (e) {
       fail(e)
     }
+  }
+
+  /** The serial wait after a slice: the file is written, so the panel can say how long it will
+   *  take, how much filament goes into it and how far the head travels. */
+  async function loadStatistics() {
+    try {
+      statistics.value = await client.call<GcodeStatistics>('gcode.statistics', {})
+    } catch (e) {
+      fail(e)
+    }
+  }
+
+  /** Entering the G-code view. The wx app has something on screen as soon as the tab is pressed,
+   *  and a tab that shows an empty plate until you find a button reads as broken — so the toolpath,
+   *  the statistics and the embedded picture are fetched here when the view is opened on a result
+   *  that is already sliced. */
+  async function enterPreview() {
+    if (previewKind.value !== 'none' || previewBusy.value) return
+    // A panel that was just opened has no local record of a slice, but the service may still hold
+    // one from before the page was loaded; ask before declaring the view empty.
+    if (!gcodePath.value) {
+      try {
+        const current = await client.call<{ path: string; exists: boolean }>('gcode.current', {})
+        if (current.exists) gcodePath.value = current.path
+      } catch {
+        // A service too old to answer simply has nothing to restore.
+      }
+    }
+    if (!gcodePath.value) {
+      noticeInfo(t('preview.nogcode'))
+      return
+    }
+    await showToolpath()
+    await loadStatistics()
+    if (!thumbnail.value) await loadThumbnail()
   }
 
   async function showLayers() {
@@ -915,6 +958,7 @@ export function useWorkbench() {
     filament,
     selected,
     gizmo,
+    setGizmo,
     applyTransform,
     move,
     rotateDeg,
@@ -930,6 +974,7 @@ export function useWorkbench() {
     toolpath,
     roleVisible,
     thumbnail,
+    statistics,
     seam,
     overhangFaces,
     supports,
@@ -988,10 +1033,12 @@ export function useWorkbench() {
     slice,
     cancel,
     clearPreview,
+    enterPreview,
     showLayers,
     showToolpath,
     toggleRole,
     loadThumbnail,
+    loadStatistics,
     showSeam,
     showOverhang,
     showSupports,

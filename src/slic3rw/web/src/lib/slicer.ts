@@ -305,6 +305,20 @@ export interface ToolpathPreview {
   roles: { id: number; name: string }[]
 }
 
+/** The numbers the wx Preview tab prints: how long the print takes, how much filament it eats and
+ *  how far the head travels. Read from the parsed G-code, so they describe the same file the
+ *  toolpath is drawn from. */
+export interface GcodeStatistics {
+  time_seconds: number
+  filament_length_mm: number
+  filament_volume_mm3: number
+  /** Present only when every used filament declares a density — a partial sum would be a wrong
+   *  number, not a smaller one. */
+  filament_weight_g?: number
+  travel_mm: number
+  per_extruder: { extruder: number; length_mm: number; volume_mm3: number; weight_g: number }[]
+}
+
 /** The PNG the G-code carries, already base64: it is a real PNG file, not a bitmap that needs
  *  re-encoding, so it goes straight into a data URI. */
 export interface GcodeThumbnail {
