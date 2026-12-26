@@ -7,7 +7,8 @@ are separate processes joining it over a single loopback HTTP service.
 src/transport/  loopback HTTP + SSE transport, route ownership, no wx, no slicer headers
 web/            Vue 3 + Vite workbench and plugin panels (builds to web/dist)
 docs/           the contracts (protocol before code): architecture.md, repo-split.md, slicer-api.md,
-                transport.md, pluginhost.md, web-ui-bridge.md
+                transport.md, pluginhost.md, web-ui-bridge.md, roadmap.md, decisions.md, acceptance.md
+AGENTS.md       the rules for working in this directory (licence boundary, names, build, delivery)
 ```
 
 `src/transport` builds and tests on its own, so the transport can be iterated without configuring the
