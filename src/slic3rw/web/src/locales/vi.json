@@ -55,11 +55,6 @@
   "tool.fewer": "Xóa instance",
   "tool.layerheight": "Chiều cao lớp biến đổi",
   "tool.more": "Thêm instance",
-  "tool.short.arrange": "Sắp xếp",
-  "tool.short.layerheight": "Lớp",
-  "tool.short.orient": "Định hướng",
-  "tool.short.splitobjects": "Tách",
-  "tool.short.splitvolumes": "Bộ phận",
   "tool.splitobjects": "Tách thành vật thể",
   "tool.splitvolumes": "Tách thành phần",
   "topbar.slicing": "Đang slice"

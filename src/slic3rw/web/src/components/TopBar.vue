@@ -106,8 +106,12 @@ function names(items: PresetItem[] | undefined): PresetItem[] {
       >
         <option v-for="item in LOCALES" :key="item.id" :value="item.id">{{ item.label }}</option>
       </select>
-      <button class="ghost" disabled :title="t('topbar.undo')">↶</button>
-      <button class="ghost" disabled :title="t('topbar.redo')">↷</button>
+      <button class="ghost icon" disabled :title="t('topbar.undo')" :aria-label="t('topbar.undo')" data-action="undo">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.4 6.4h6.2a3.6 3.6 0 0 1 0 7.2H7.2" /><path d="M6.2 3.2L3 6.4l3.2 3.2" /></svg>
+      </button>
+      <button class="ghost icon" disabled :title="t('topbar.redo')" :aria-label="t('topbar.redo')" data-action="redo">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.6 6.4H6.4a3.6 3.6 0 0 0 0 7.2h2.4" /><path d="M9.8 3.2L13 6.4l-3.2 3.2" /></svg>
+      </button>
       <button class="primary" :disabled="busy || !connected" data-action="slice" @click="emit('slice')">
         {{ busy ? t('topbar.slicing') : t('topbar.slice') }}
       </button>
@@ -201,6 +205,31 @@ function names(items: PresetItem[] | undefined): PresetItem[] {
   color: var(--fg);
   background: #22252b;
   border: 1px solid #333844;
+}
+
+/* An icon-only button keeps the square footprint of the wx tool so the two bars read the same
+   width; the name lives in title and aria-label instead of two glyphs of text. */
+.icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 26px;
+  padding: 0;
+}
+
+.icon svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.icon:disabled {
+  color: #5b6270;
+  cursor: not-allowed;
 }
 
 .primary {
