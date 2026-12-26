@@ -3,8 +3,10 @@
    You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
    See the LICENSE file in src/slic3rw for the full text. */
 
-/* One theme block, every colour a variable. The workbench is a tool, not a landing page: flat
-   surfaces, dense type, no shadows competing with the 3D view. */
+/* Only the theme and the raw elements live here. Every panel, bar and toolbar owns its own layout in
+   its component's <style scoped> — a global `.body` or `.panel` rule would silently apply to a
+   component that happens to reuse the name (it did: a stale `.body { display: grid }` from the first
+   single-file layout turned the parameter panel into a three-column grid). */
 :root {
   --bg: #14171c;
   --bg-raised: #1c2027;
@@ -45,305 +47,41 @@ input {
 }
 
 button {
-  background: var(--bg-raised);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 5px 12px;
   cursor: pointer;
-  white-space: nowrap;
-}
-
-button:hover:not(:disabled) {
-  border-color: var(--accent);
 }
 
 button:disabled {
-  opacity: 0.45;
   cursor: default;
-}
-
-button.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-fg);
-}
-
-button.ghost {
-  background: transparent;
-  border-color: var(--danger);
-  color: var(--danger);
-}
-
-button.wide {
-  width: 100%;
-  margin-top: 6px;
-}
-
-button.tiny {
-  padding: 1px 6px;
-  font-size: 11px;
 }
 
 select {
   background: var(--bg-sunken);
   border: 1px solid var(--line);
   border-radius: 4px;
-  padding: 4px 8px;
-  max-width: 220px;
 }
 
 input[type='range'] {
-  width: 100%;
+  accent-color: var(--accent);
 }
 
-.pathInput {
-  width: 100%;
-  background: var(--bg-sunken);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 4px 8px;
+code {
+  padding: 1px 4px;
   font-family: Consolas, ui-monospace, monospace;
   font-size: 11px;
-}
-
-.pathInput:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.workbench {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.bar {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg-raised);
-  min-width: 0;
-}
-
-.brand {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--danger);
-  align-self: center;
-}
-
-.dot.on {
-  background: var(--ok);
-}
-
-.presets {
-  display: flex;
-  gap: 8px;
-  flex: 1;
-  min-width: 0;
-}
-
-.actions {
-  display: flex;
-  gap: 8px;
-  margin-left: auto;
-  flex: none;
-}
-
-.body {
-  display: grid;
-  grid-template-columns: 272px minmax(0, 1fr) 280px;
-  /* The viewport is a canvas with no intrinsic height: without an explicit row the row collapses to
-     zero and the 3D view renders into a 0×0 buffer that looks like a blank panel. */
-  grid-template-rows: minmax(0, 1fr);
-  flex: 1;
-  min-height: 0;
-}
-
-.panel {
-  background: var(--bg-raised);
-  border-right: 1px solid var(--line);
-  padding: 10px 12px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  min-width: 0;
-}
-
-.panel.right {
-  border-right: none;
-  border-left: 1px solid var(--line);
-}
-
-.panel h2 {
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--fg-dim);
-  margin: 14px 0 6px;
-}
-
-.panel h2:first-child {
-  margin-top: 0;
-}
-
-.objects {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.objects li {
-  padding: 6px 0;
-  border-bottom: 1px solid var(--line);
-}
-
-.row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-/* Transform controls: three coordinate boxes then one action, on a grid so the row cannot wrap into
-   an unreadable stack in the narrow side panel. */
-.grid-3 {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
-  gap: 6px;
-  align-items: center;
-}
-
-.grid-2 {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 6px;
-  align-items: center;
-}
-
-.num {
-  width: 100%;
-  min-width: 0;
   background: var(--bg-sunken);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 3px 6px;
-  color: var(--fg);
-  font-size: 12px;
+  border-radius: 3px;
 }
 
-.row .name {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
 }
 
-.check {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 10px 0 4px;
-  clear: both;
+::-webkit-scrollbar-thumb {
+  background: #333844;
+  border-radius: 5px;
 }
 
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 4px;
-}
-
-.slider {
-  margin-top: 10px;
-}
-
-.scene {
-  position: relative;
-  min-width: 0;
-  background: var(--bg-sunken);
-}
-
-.progress {
-  position: absolute;
-  left: 16px;
-  right: 16px;
-  bottom: 16px;
-  background: rgba(20, 23, 28, 0.86);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 8px 10px;
-}
-
-.track {
-  height: 4px;
-  background: var(--line);
-  border-radius: 2px;
-  overflow: hidden;
-}
-
-.fill {
-  height: 100%;
-  background: var(--accent);
-  transition: width 120ms linear;
-}
-
-.facts {
-  display: grid;
-  grid-template-columns: 84px 1fr;
-  gap: 4px 8px;
-  margin: 0;
-}
-
-.facts dt {
-  color: var(--fg-dim);
-}
-
-.facts dd {
-  margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.facts .path {
-  font-family: Consolas, ui-monospace, monospace;
-  font-size: 11px;
-  word-break: break-all;
-}
-
-.log {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  font-family: Consolas, ui-monospace, monospace;
-  font-size: 11px;
-  color: var(--fg-dim);
-}
-
-.log li {
-  padding: 1px 0;
-  word-break: break-all;
-}
-
-.muted {
-  color: var(--fg-dim);
-}
-
-.small {
-  font-size: 11px;
-}
-
-.error {
-  color: var(--danger);
-  margin-top: 10px;
+::-webkit-scrollbar-track {
+  background: transparent;
 }

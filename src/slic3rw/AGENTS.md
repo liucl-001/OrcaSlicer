@@ -83,6 +83,19 @@ out) is the whole integration. See `docs/decisions.md` D-006.
   its own token, and exits when the shell stops pinging it.
 - No Electron. No React. Vue 3 + Three.js on the web side.
 
+## 7b. Port the wx GUI, do not design a new one
+
+`docs/gui-parity.md` is the sheet this port is built from: it lists what the wx GUI actually has,
+with the source file for each row and whether it is done, half done or missing. Before adding or
+changing anything on screen, find its row there. A control with no row is a design decision nobody
+asked for; a row marked missing is the honest answer to "why can't I do X here".
+
+When a feature is not there yet, show it disabled with the method it waits for in the tooltip, and
+leave the row marked missing. Hiding the gap makes the port look finished while it is not.
+
+Layout comes from the same sheet: page tabs on top, tool column over the canvas, parameter pages on
+the right, preview slider and legend along the bottom. Do not rearrange it into something tidier.
+
 ## 8. Build and test
 
 `cmake`, `ctest` and `git` are **not on `PATH`** in this environment; call them by full path
@@ -136,6 +149,16 @@ npm --prefix src/slic3rw/web run coverage
 `tests/slicer.test.ts` checks the RPC envelope, error-code pass-through, token handling and event
 subscription. Coverage is scoped to `src/lib` (the pure modules a test can reach without a canvas) and
 must stay at or above 80% — currently ~95%. A new builder or client rule needs a case here.
+
+`src/composables/workbench.ts` is deliberately outside that scope: it is the page's state and the
+calls it makes, and testing it means driving a live service, which is what the transport suite already
+does from the other side. Behaviour that can be decided without the service belongs in `src/lib` with
+a test; anything it needs lands here and is exercised end to end.
+
+Global CSS is the theme only. A layout rule in `style.css` reaches every component that happens to
+reuse the class name — a leftover `.body { display: grid }` once turned the parameter panel into a
+grid. Put layout in the component's own `<style scoped>`.
+
 
 ## 9. Working agreements
 

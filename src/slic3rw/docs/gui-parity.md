@@ -1,0 +1,87 @@
+# GUI 功能对标清单
+
+这份文件是 web 工作台的施工图：**列的是 wx GUI 实际有什么，不是我们想做什么**。每一项都指到源码，逐条标状态。改界面前先查这里，界面上的东西必须能在这张表里找到对应行；表里没有的，不许自己在界面上发明。
+
+状态：`有` = 服务端 + 界面都已通；`半` = 一边有；`缺` = 都没有，但原版有。
+
+## 1. 顶层结构（MainFrame）
+
+| 原版 | 源码 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| 顶部工具条 BBLTopbar（预设下拉 + 切片/打印按钮 + 撤销重做） | `MainFrame.cpp:465`、`MainFrame.cpp:2327` | 半 | 预设与切片已有；撤销重做没有 |
+| 页签 Prepare | `MainFrame.cpp:1255` | 缺 | 现在只有一个混合态视图 |
+| 页签 Preview | `MainFrame.cpp:1256` | 缺 | 需要一个独立预览态（层/图例/统计） |
+| 页签 Device / Multi-device / Project / Calibration | `MainFrame.cpp:1615`、`1636`、`1641`、`1647` | 缺 | 设备与标定依赖打印机连接，排在切片主线之后 |
+| 菜单 File / Edit / View / Help | `MainFrame.cpp:3008`–`3260` | 缺 | 撤销、复制粘贴、视图六向、清空工程等 |
+| 底部日志窗 | `MainFrame.cpp:1172` | 有 | 右侧日志区 |
+
+## 2. Prepare 主工具条（画布左上，GLCanvas3D）
+
+按 `_init_main_toolbar()` 的添加顺序（`GLCanvas3D.cpp:7631`–`7793`），一条不许少：
+
+| 顺序 | 工具 | 原版图标名 | 状态 | 服务端现状 |
+| --- | --- | --- | --- | --- |
+| 1 | 添加模型 | `toolbar_open.svg` | 有 | `object.add_file` |
+| 2 | 加盘 | `toolbar_add_plate.svg` | 有 | `plate.add` |
+| 3 | 自动摆正（orient） | `toolbar_orient.svg` | 缺 | 无接口；Plater::orient |
+| 4 | 自动排列（arrange，带菜单） | `toolbar_arrange.svg` | 半 | `object.arrange` 有，菜单（含"按对象/按盘"选项）没有 |
+| 5 | 增加实例 | `instance_add.svg` | 缺 | 需 `object.add_instance` |
+| 6 | 减少实例 | `instance_remove.svg` | 缺 | 需 `object.remove_instance` |
+| 7 | 拆成对象（split to objects） | `split_objects.svg` | 缺 | 需 `object.split` |
+| 8 | 拆成部件（split to parts） | `split_parts.svg` | 缺 | 需 `object.split`（parts 变体） |
+| 9 | 可变层高 | `toolbar_variable_layer_height.svg` | 缺 | 需 `layer.edit` + 层高数据回传 |
+
+分隔线位置也照抄：1–4 与 5–9 之间有一条 separator（`GLCanvas3D.cpp:7727`）。
+
+## 3. 对象 gizmo 与右键能力
+
+| 原版 | 源码 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| 移动 gizmo（拖动 + 输入框） | `GLCanvas3D.cpp:5502` do_move | 半 | `object.transform{translate}` 有，画布拖拽没有 |
+| 旋转 gizmo | Gizmos/GLGizmoRotate | 半 | `object.transform{rotate}` 有（度），gizmo 没有 |
+| 缩放 gizmo | Gizmos/GLGizmoScale | 半 | `object.transform{scale}` 有，单轴缩放没有 |
+| 摆放面（lay on face） | Gizmos/GLGizmoFaceDetector | 缺 | 需 `object.place_on_face{id, facet}` |
+| 切割（cut） | Gizmos/GLGizmoCut | 缺 | 需 `object.cut` |
+| 测量（measure） | Gizmos/GLGizmoMeasure | 缺 | 纯前端几何，可用 three.js 做，但要选中点/面拾取 |
+| 支撑绘制（paint supports） | Gizmos/GLGizmoPainterBase | 缺 | `object.set_face_paint` 未实现 |
+| 接缝绘制 | 同上 | 缺 | 同上，kind=seam |
+| 多色绘制 | Gizmos/GLGizmoMmuSegmentation | 缺 | 同上，kind=color |
+| 简化（simplify） | Gizmos/GLGizmoSimplify | 缺 | 需 `object.simplify` |
+| 中空（hollow） | Gizmos/GLGizmoHollow | 缺 | 需 `object.hollow` |
+| 文字/浮雕 | Gizmos/GLGizmoText、GLGizmoEmboss | 缺 | 原版有；本项目**不做**（属参数化建模，见 D-012 边界） |
+
+## 4. 右侧参数面板（Plater 的 TabCtrl）
+
+| 页 | 类 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| Global（打印机/工艺/材料设置树） | `TabPrint`、`TabFilament`、`TabPrinter` | 缺 | 现在只有三个预设下拉；设置树要 `config.get/set` + 选项元数据接口 |
+| Objects（对象列表 + 逐对象参数） | `TabPrintObject` | 半 | 列表有；逐对象参数没有 |
+| Layer（层高范围、逐层参数） | `TabPrintLayer` | 缺 | 依赖可变层高 |
+| 每个参数的 tooltip / 单位 / 最小最大 | `ConfigManipulation`、`PrintConfig.cpp` | 缺 | 需 `preset.schema` 接口，否则前端只能硬编码，绝不能硬编码 |
+
+## 5. Preview 预览态
+
+| 原版 | 源码 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| 层滑块（单层 / 范围） | `GLCanvas3D` 预览 | 有 | `layer.preview` + 滑块 |
+| 图例（各挤出角色颜色与开关） | Preview legend | 缺 | `layer.preview` 现在只给 extrusion/support/travel，没有角色分色 |
+| 统计（时间、材料克数、成本） | `GCodeProcessorResult` | 缺 | 需 `estimate` / `job.stats` |
+| 显示空驶/回抽/擦料塔等选项 | Preview options | 缺 | 需相应数据 |
+| 接缝显示 | `seam.preview` | 有 | |
+| 悬垂显示 | `overhang.preview` | 有 | |
+| 支撑显示 | `supports.preview` | 有 | 但只画了强制区，实际切片生成的支撑还没画 |
+
+## 6. 视图控件
+
+| 原版 | 源码 | 状态 |
+| --- | --- | --- |
+| 六向视图 + 默认视角 | `MainFrame.cpp:3008`–`3026` | 缺 |
+| 透视/正交切换 | `GLCanvas3D` 菜单 | 缺 |
+| 线框 / 实心 / X-Ray | `GLCanvas3D.cpp:11358`–`11365` | 缺 |
+| 网格线、坐标轴、标签 | `GLCanvas3D.cpp:11393`–`11418` | 半（网格有） |
+
+## 7. 施工顺序
+
+先补 **Prepare 工具条的 9 个按钮**（3、5、6、7、8、9 需要服务端接口），再补 **右侧 Global 设置树**（`preset.schema` + `config.get/set`），最后补 **Preview 图例与统计**。理由：前两者决定「这个软件能不能干活」，后者决定「好不好用」。
+
+界面上的每个按钮都必须在这张表里有行；表里 `缺` 的按钮要么禁用并注明缺哪个接口，要么先不上。
