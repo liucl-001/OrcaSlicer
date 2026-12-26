@@ -10,6 +10,9 @@
 // would show every slot grey.
 import { computed } from 'vue'
 import type { FilamentSlot, PresetItem } from '../lib/slicer'
+import { useI18n } from '../composables/i18n'
+
+const { t } = useI18n()
 
 const props = defineProps<{
   slots: FilamentSlot[]
@@ -32,19 +35,20 @@ const system = computed(() => props.presets.filter((p) => p.source === 'system')
 <template>
   <section class="filaments">
     <div class="summary">
-      {{ slots.length }} 个耗材槽 / {{ extruders }} 挤出机 / {{ nozzles }} 喷嘴
-      <span class="muted">（系统预设 {{ system }} 个）</span>
+      {{ t('filament.summary', { slots: slots.length, extruders, nozzles }) }}
+      <span class="muted">{{ t('filament.system', { count: system }) }}</span>
     </div>
 
-    <div v-if="!slots.length" class="empty">还没有读到耗材槽（filament.slots 未返回）</div>
+    <div v-if="!slots.length" class="empty">{{ t('filament.empty') }}</div>
 
     <div v-for="slot in slots" :key="slot.index" class="slot" :data-slot="slot.index">
       <span class="swatch" :style="{ background: slot.colour || '#444' }" :title="slot.colour || ''" />
       <div class="text">
         <div class="name">{{ slot.name }}</div>
         <div class="meta">
-          {{ slot.type || '未知材料' }} · 喷 {{ slot.nozzle_temp ?? '—' }}°C · 床 {{ slot.bed_temp ?? '—' }}°C
-          <span v-if="slot.cost"> · {{ slot.cost }} 元/kg</span>
+          {{ slot.type || t('filament.unknown') }} ·
+          {{ t('filament.temps', { nozzle: slot.nozzle_temp ?? '—', bed: slot.bed_temp ?? '—' }) }}
+          <span v-if="slot.cost"> · {{ t('filament.cost', { cost: slot.cost }) }}</span>
         </div>
       </div>
       <select

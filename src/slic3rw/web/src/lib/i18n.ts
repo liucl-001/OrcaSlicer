@@ -1,0 +1,449 @@
+// Copyright (c) 2026 liucl
+// slic3rw is licensed under Mulan PSL v2.
+// You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+// See the LICENSE file in src/slic3rw for the full text.
+
+// The workbench's own strings. Everything the studio says lives in these two tables, keyed by what
+// the thing is rather than by where it sits, so a second layout can reuse a message without
+// duplicating it.
+//
+// The settings rows are not here: their labels come from ConfigOptionDef in PrintConfig.cpp and are
+// translated by libslic3r, which is the same source the wx tabs read. Translating them a second time
+// in the page would be a second, drifting answer to the same question.
+
+export type Locale = 'zh-CN' | 'en-US'
+
+export const LOCALES: { id: Locale; label: string }[] = [
+  { id: 'zh-CN', label: '中文' },
+  { id: 'en-US', label: 'English' },
+]
+
+export type MessageTable = Record<string, string>
+
+const ZH: MessageTable = {
+  // frame
+  'app.stage.prepare': '准备',
+  'app.stage.preview': '预览',
+  'app.connected': '服务已连接',
+  'app.disconnected': '服务未连接',
+  'app.error': '错误：{message}',
+  'app.language': '语言',
+  'common.remove': '移除',
+  'common.cancel': '取消',
+
+  // top bar
+  'topbar.slice': '切片',
+  'topbar.slicing': '切片中…',
+  'topbar.undo': '撤销（待服务端接口 history.undo）',
+  'topbar.redo': '重做（待服务端接口 history.redo）',
+
+  // canvas toolbar
+  'tool.add': '添加模型',
+  'tool.addplate': '加盘',
+  'tool.orient': '自动摆正',
+  'tool.arrange': '自动排列',
+  'tool.more': '增加实例',
+  'tool.fewer': '减少实例',
+  'tool.splitobjects': '拆成对象',
+  'tool.splitvolumes': '拆成部件',
+  'tool.layerheight': '可变层高',
+  'tool.short.add': '＋',
+  'tool.short.addplate': '盘＋',
+  'tool.short.orient': '摆正',
+  'tool.short.arrange': '排列',
+  'tool.short.more': '实例＋',
+  'tool.short.fewer': '实例－',
+  'tool.short.splitobjects': '拆对象',
+  'tool.short.splitvolumes': '拆部件',
+  'tool.short.layerheight': '层高',
+  'tool.needs': '{title}（待服务端接口 {method}）',
+
+  // plate strip
+  'plate.index': '盘 {plate}',
+  'plate.add': '新增空盘',
+  'plate.duplicate': '复制盘',
+  'plate.remove': '删除盘',
+  'plate.name': '盘名',
+  'plate.rename': '改名',
+  'plate.last': '最后一张盘不能删',
+
+  // parameter pages
+  'page.global': '全局',
+  'page.objects': '对象',
+  'page.layer': '层',
+  'page.filament': '材料',
+  'page.printer': '打印机',
+  'objects.empty': '还没有对象',
+  'objects.meta': '{volumes} 体 / {instances} 实例',
+  'objects.filament': '槽 {slot}',
+  'section.transform': '变换',
+  'section.transform.hint': '（原版为画布 gizmo，这里先用数值）',
+  'action.move': '移动',
+  'action.rotate': '旋转 °',
+  'action.scale': '缩放 ×',
+  'action.duplicate': '复制一份',
+  'section.plates': '盘',
+  'section.missing': '缺的接口',
+  'missing.mesh': '摆放面 / 切割 / 简化 / 中空：需对应 object.*',
+  'missing.paint': '支撑、接缝、多色绘制：需 object.set_face_paint',
+  'kv.printer': '打印机',
+  'kv.process': '工艺',
+  'kv.filament': '材料',
+  'section.settings.filament': '材料设置',
+  'section.settings.printer': '打印机设置',
+  'layer.empty': '层页放逐层参数：层高范围、逐层速度/流量覆盖，靠可变层高（工具条「层高」）与 layer.edit。',
+
+  // settings tree
+  'settings.kind.process': '工艺',
+  'settings.kind.filament': '材料',
+  'settings.kind.printer': '打印机',
+  'settings.search': '搜索选项（名称 / 键 / 说明）',
+  'settings.count': '{count} 项',
+  'settings.empty': '还没有读到选项定义（preset.schema 未返回）',
+  'settings.noMatch': '没有匹配的选项',
+  'settings.unsupported': '（{type}）暂未提供编辑器',
+  'settings.other': '其它',
+
+  // filaments
+  'filament.summary': '{slots} 个耗材槽 / {extruders} 挤出机 / {nozzles} 喷嘴',
+  'filament.system': '（系统预设 {count} 个）',
+  'filament.empty': '还没有读到耗材槽（filament.slots 未返回）',
+  'filament.unknown': '未知材料',
+  'filament.temps': '喷 {nozzle}°C · 床 {bed}°C',
+  'filament.cost': '{cost} 元/kg',
+
+  // printers
+  'printer.search': '搜索机型 / 预设名',
+  'printer.current': '当前：{name}',
+  'printer.empty': '还没有读到打印机（printer.list 未返回）',
+  'printer.user': '用户',
+  'printer.system': '系统',
+  'printer.nomodel': '未标机型',
+  'printer.size': '{width}×{depth}×{height} mm',
+  'printer.nozzles': '喷嘴 {nozzles}',
+
+  // preview bar
+  'preview.toolpath': '工具路径',
+  'preview.layer': '层',
+  'preview.seam': '接缝',
+  'preview.overhang': '悬垂',
+  'preview.supports': '支撑',
+  'preview.off': '关闭',
+  'preview.travel': '空驶',
+  'preview.layers': '第 {current} / {total} 层',
+  'preview.z': 'Z {z} mm',
+  'preview.slicing': '切片中',
+  'preview.nogcode': '尚无 G-code',
+  'legend.extrusion': '挤出',
+  'legend.support': '支撑',
+  'legend.travel': '空驶',
+  'legend.toggle': '{label}：点击隐藏/显示',
+  'thumb.title': 'G-code 内嵌预览图',
+  'thumb.alt': 'G-code 预览图 {width}×{height}',
+
+  // paths and log
+  'path.model': '模型路径（STL / 3MF / OBJ）',
+  'path.project': '工程路径（.3mf）',
+  'path.output': 'G-code 输出目录',
+  'path.hint': '浏览器打不开本地文件对话框，先填路径',
+  'action.import': '导入',
+  'action.new': '新建',
+  'action.open': '打开',
+  'action.save': '保存',
+  'log.empty': '尚无日志',
+  'log.connected': '已连接切片服务',
+  'log.imported': '已导入 {path}（现有 {objects} 个对象）',
+  'log.new': '新建工程',
+  'log.opened': '已打开 {path}',
+  'log.saved': '工程已保存 {path}（{size} KB）',
+  'log.objectRemoved': '已移除对象',
+  'log.objectDuplicated': '已复制为 #{ids}',
+  'log.moved': '已移动 ({x}, {y}, {z})',
+  'log.rotated': '已旋转 {degrees}°',
+  'log.scaled': '已缩放 ×{factor}',
+  'log.arranging': '正在排列…',
+  'log.arranged': '排列完成',
+  'log.plateAdded': '已新增盘',
+  'log.plateDuplicated': '已复制为盘 {plate}（共 {plates} 盘）',
+  'log.plateRemoved': '已删除盘 {plate}（剩 {plates} 盘）',
+  'log.plateRenamed': '盘 {plate} 改名为「{name}」',
+  'log.presetsApplied': '已切换预设',
+  'log.slotSet': '槽 {slot} 换成 {name}',
+  'log.objectFilament': '对象 #{id} 改用槽 {slot}',
+  'log.settingsLoaded': '已载入{kind}设置（{count} 项）',
+  'log.optionSet': '{key} = {value}',
+  'log.sliceStarted': '开始切片 {job}',
+  'log.sliceDone': '切片完成：{path}',
+  'log.sliceFailed': '切片失败：{reason}',
+  'log.sliceCancelRequested': '已请求取消',
+  'log.layerPreview': '层预览：{count} 层',
+  'log.toolpath': '工具路径：{layers} 层 / {roles} 种角色',
+  'log.seam': '接缝：{count} 点',
+  'log.overhang': '悬垂面：{count} 个（角度 {angle}°）',
+  'log.supports': '支撑：{enforcers} 个强制区 / {blockers} 个阻挡区',
+  'log.noThumbnail': 'G-code 里没有预览图：{reason}',
+  'log.eventsClosed': '事件流断开，正在重连…',
+  'err.unknown': '未知原因',
+  'err.modelPath': '先填模型文件路径（STL / 3MF / OBJ）',
+  'err.projectPath': '先填工程文件路径（.3mf）',
+  'err.outputDir': '先填 G-code 输出目录',
+  'phase.layer': '{phase} 第 {layer} 层',
+
+  // extrusion roles, matching the service's role names
+  'role.external_perimeter': '外墙',
+  'role.perimeter': '内墙',
+  'role.overhang_perimeter': '悬垂墙',
+  'role.solid_infill': '实心填充',
+  'role.top_solid_infill': '顶面',
+  'role.bottom_surface': '底面',
+  'role.internal_infill': '内部填充',
+  'role.bridge_infill': '桥接',
+  'role.internal_bridge_infill': '内部桥接',
+  'role.gap_fill': '间隙填充',
+  'role.ironing': '熨烫',
+  'role.skirt': '裙边',
+  'role.brim': '边缘',
+  'role.support_material': '支撑',
+  'role.support_material_interface': '支撑接触面',
+  'role.support_transition': '支撑过渡',
+  'role.wipe_tower': '擦料塔',
+  'role.custom': '自定义',
+  'role.mixed': '混合',
+}
+
+const EN: MessageTable = {
+  'app.stage.prepare': 'Prepare',
+  'app.stage.preview': 'Preview',
+  'app.connected': 'Service connected',
+  'app.disconnected': 'Service not connected',
+  'app.error': 'Error: {message}',
+  'app.language': 'Language',
+  'common.remove': 'Remove',
+  'common.cancel': 'Cancel',
+
+  'topbar.slice': 'Slice',
+  'topbar.slicing': 'Slicing…',
+  'topbar.undo': 'Undo (waiting for history.undo)',
+  'topbar.redo': 'Redo (waiting for history.redo)',
+
+  'tool.add': 'Add a model',
+  'tool.addplate': 'Add a plate',
+  'tool.orient': 'Auto orient',
+  'tool.arrange': 'Arrange',
+  'tool.more': 'Add instance',
+  'tool.fewer': 'Remove instance',
+  'tool.splitobjects': 'Split to objects',
+  'tool.splitvolumes': 'Split to parts',
+  'tool.layerheight': 'Variable layer height',
+  'tool.short.add': '＋',
+  'tool.short.addplate': 'Plate＋',
+  'tool.short.orient': 'Orient',
+  'tool.short.arrange': 'Arrange',
+  'tool.short.more': 'Inst＋',
+  'tool.short.fewer': 'Inst－',
+  'tool.short.splitobjects': 'Split',
+  'tool.short.splitvolumes': 'Parts',
+  'tool.short.layerheight': 'Layer',
+  'tool.needs': '{title} (waiting for {method})',
+
+  'plate.index': 'Plate {plate}',
+  'plate.add': 'Add an empty plate',
+  'plate.duplicate': 'Duplicate',
+  'plate.remove': 'Delete',
+  'plate.name': 'Plate name',
+  'plate.rename': 'Rename',
+  'plate.last': 'The last plate cannot be deleted',
+
+  'page.global': 'Global',
+  'page.objects': 'Objects',
+  'page.layer': 'Layers',
+  'page.filament': 'Filament',
+  'page.printer': 'Printer',
+  'objects.empty': 'No objects yet',
+  'objects.meta': '{volumes} vol / {instances} inst',
+  'objects.filament': 'Slot {slot}',
+  'section.transform': 'Transform',
+  'section.transform.hint': '(a canvas gizmo in the original; numbers here)',
+  'action.move': 'Move',
+  'action.rotate': 'Rotate °',
+  'action.scale': 'Scale ×',
+  'action.duplicate': 'Duplicate',
+  'section.plates': 'Plates',
+  'section.missing': 'Missing interfaces',
+  'missing.mesh': 'Place on face / cut / simplify / hollow: needs the matching object.*',
+  'missing.paint': 'Support, seam and multi-colour painting: needs object.set_face_paint',
+  'kv.printer': 'Printer',
+  'kv.process': 'Process',
+  'kv.filament': 'Filament',
+  'section.settings.filament': 'Filament settings',
+  'section.settings.printer': 'Printer settings',
+  'layer.empty':
+    'The layer page carries per-layer settings: height range and per-layer speed or flow overrides, through variable layer height and layer.edit.',
+
+  'settings.kind.process': 'Process',
+  'settings.kind.filament': 'Filament',
+  'settings.kind.printer': 'Printer',
+  'settings.search': 'Search settings (name / key / help)',
+  'settings.count': '{count} settings',
+  'settings.empty': 'No option definitions loaded (preset.schema has not answered)',
+  'settings.noMatch': 'No matching setting',
+  'settings.unsupported': '({type}) no editor yet',
+  'settings.other': 'Other',
+
+  'filament.summary': '{slots} slots / {extruders} extruders / {nozzles} nozzles',
+  'filament.system': '({count} system presets)',
+  'filament.empty': 'No filament slots loaded (filament.slots has not answered)',
+  'filament.unknown': 'Unknown material',
+  'filament.temps': 'Nozzle {nozzle}°C · Bed {bed}°C',
+  'filament.cost': '{cost} per kg',
+
+  'printer.search': 'Search model or preset',
+  'printer.current': 'Current: {name}',
+  'printer.empty': 'No printers loaded (printer.list has not answered)',
+  'printer.user': 'User',
+  'printer.system': 'System',
+  'printer.nomodel': 'No model',
+  'printer.size': '{width}×{depth}×{height} mm',
+  'printer.nozzles': 'Nozzles {nozzles}',
+
+  'preview.toolpath': 'Toolpaths',
+  'preview.layer': 'Layers',
+  'preview.seam': 'Seam',
+  'preview.overhang': 'Overhang',
+  'preview.supports': 'Support',
+  'preview.off': 'Off',
+  'preview.travel': 'Travel',
+  'preview.layers': 'Layer {current} / {total}',
+  'preview.z': 'Z {z} mm',
+  'preview.slicing': 'Slicing',
+  'preview.nogcode': 'No G-code yet',
+  'legend.extrusion': 'Extrusion',
+  'legend.support': 'Support',
+  'legend.travel': 'Travel',
+  'legend.toggle': '{label}: click to hide or show',
+  'thumb.title': 'The preview image embedded in the G-code',
+  'thumb.alt': 'G-code preview {width}×{height}',
+
+  'path.model': 'Model path (STL / 3MF / OBJ)',
+  'path.project': 'Project path (.3mf)',
+  'path.output': 'G-code output directory',
+  'path.hint': 'The browser cannot open a native file dialog; type the path',
+  'action.import': 'Import',
+  'action.new': 'New',
+  'action.open': 'Open',
+  'action.save': 'Save',
+  'log.empty': 'No log yet',
+  'log.connected': 'Connected to the slicing service',
+  'log.imported': 'Imported {path} ({objects} objects now)',
+  'log.new': 'New project',
+  'log.opened': 'Opened {path}',
+  'log.saved': 'Project saved to {path} ({size} KB)',
+  'log.objectRemoved': 'Object removed',
+  'log.objectDuplicated': 'Duplicated as #{ids}',
+  'log.moved': 'Moved ({x}, {y}, {z})',
+  'log.rotated': 'Rotated {degrees}°',
+  'log.scaled': 'Scaled ×{factor}',
+  'log.arranging': 'Arranging…',
+  'log.arranged': 'Arrangement finished',
+  'log.plateAdded': 'Plate added',
+  'log.plateDuplicated': 'Copied to plate {plate} ({plates} plates)',
+  'log.plateRemoved': 'Deleted plate {plate} ({plates} left)',
+  'log.plateRenamed': 'Plate {plate} renamed to {name}',
+  'log.presetsApplied': 'Presets applied',
+  'log.slotSet': 'Slot {slot} set to {name}',
+  'log.objectFilament': 'Object #{id} prints from slot {slot}',
+  'log.settingsLoaded': 'Loaded {kind} settings ({count})',
+  'log.optionSet': '{key} = {value}',
+  'log.sliceStarted': 'Slicing started, {job}',
+  'log.sliceDone': 'Slicing finished: {path}',
+  'log.sliceFailed': 'Slicing failed: {reason}',
+  'log.sliceCancelRequested': 'Cancellation requested',
+  'log.layerPreview': 'Layer preview: {count} layers',
+  'log.toolpath': 'Toolpaths: {layers} layers, {roles} roles',
+  'log.seam': 'Seam: {count} points',
+  'log.overhang': 'Overhang: {count} faces (angle {angle}°)',
+  'log.supports': 'Support: {enforcers} enforcer areas / {blockers} blocker areas',
+  'log.noThumbnail': 'The G-code carries no preview image: {reason}',
+  'log.eventsClosed': 'Event stream closed, reconnecting…',
+  'err.unknown': 'unknown reason',
+  'err.modelPath': 'Type a model path first (STL / 3MF / OBJ)',
+  'err.projectPath': 'Type a project path first (.3mf)',
+  'err.outputDir': 'Type a G-code output directory first',
+  'phase.layer': '{phase}, layer {layer}',
+
+  'role.external_perimeter': 'Outer wall',
+  'role.perimeter': 'Inner wall',
+  'role.overhang_perimeter': 'Overhang wall',
+  'role.solid_infill': 'Solid infill',
+  'role.top_solid_infill': 'Top surface',
+  'role.bottom_surface': 'Bottom surface',
+  'role.internal_infill': 'Internal infill',
+  'role.bridge_infill': 'Bridge',
+  'role.internal_bridge_infill': 'Internal bridge',
+  'role.gap_fill': 'Gap fill',
+  'role.ironing': 'Ironing',
+  'role.skirt': 'Skirt',
+  'role.brim': 'Brim',
+  'role.support_material': 'Support',
+  'role.support_material_interface': 'Support interface',
+  'role.support_transition': 'Support transition',
+  'role.wipe_tower': 'Wipe tower',
+  'role.custom': 'Custom',
+  'role.mixed': 'Mixed',
+}
+
+const TABLES: Record<Locale, MessageTable> = { 'zh-CN': ZH, 'en-US': EN }
+
+/** Every locale's table, for tests and for the language switch to prove the two agree. */
+export function messages(locale: Locale): MessageTable {
+  return TABLES[locale]
+}
+
+export function locales(): Locale[] {
+  return LOCALES.map((item) => item.id)
+}
+
+/** Keys are the contract between the two tables: a key present in one and missing in the other is a
+ *  half-translated UI, and this is how a test catches it. */
+export function messageKeys(): string[] {
+  return Object.keys(ZH).sort()
+}
+
+/** The first supported language among the browser's preferences, falling back to English. Chinese is
+ *  matched by prefix so zh, zh-CN, zh-Hans and zh-TW all land on the one Chinese table we have. */
+export function detectLocale(preferred: readonly string[], fallback: Locale = 'en-US'): Locale {
+  for (const tag of preferred) {
+    const lower = tag.toLowerCase()
+    if (lower.startsWith('zh')) return 'zh-CN'
+    if (lower.startsWith('en')) return 'en-US'
+  }
+  return fallback
+}
+
+/** Substitutes {name} placeholders. A placeholder without a value keeps its braces, so a missing
+ *  value is visible in the UI instead of silently vanishing. */
+export function formatMessage(template: string, params: Record<string, string | number> = {}): string {
+  return template.replace(/\{(\w+)\}/g, (whole, name: string) =>
+    name in params ? String(params[name]) : whole,
+  )
+}
+
+/** Looks the key up in the requested locale, then in Chinese, then reports the key itself — a
+ *  missing message is a visible key, never an empty label. Translations may reference other keys via
+ *  `@key`, which keeps shared words (Cancel, Remove) written once. */
+export function translate(
+  locale: Locale,
+  key: string,
+  params: Record<string, string | number> = {},
+): string {
+  const resolved = resolve(locale, key, 0)
+  return formatMessage(resolved, params)
+}
+
+function resolve(locale: Locale, key: string, depth: number): string {
+  const table = TABLES[locale] ?? ZH
+  const raw = table[key] ?? ZH[key]
+  if (raw === undefined) return key
+  if (depth < 4 && raw.startsWith('@')) return resolve(locale, raw.slice(1), depth + 1)
+  return raw
+}

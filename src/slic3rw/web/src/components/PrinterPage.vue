@@ -8,6 +8,9 @@
 // printer is chosen by something recognisable instead of by a preset name in a dropdown.
 import { computed, ref } from 'vue'
 import type { PrinterInfo } from '../lib/slicer'
+import { useI18n } from '../composables/i18n'
+
+const { t } = useI18n()
 
 const props = defineProps<{
   printers: PrinterInfo[]
@@ -33,13 +36,13 @@ const shown = computed(() => {
     <input
       class="search"
       :value="query"
-      placeholder="搜索机型 / 预设名"
+      :placeholder="t('printer.search')"
       data-control="printer-search"
       @input="query = ($event.target as HTMLInputElement).value"
     />
-    <div class="current">当前：{{ selected || '—' }}</div>
+    <div class="current">{{ t('printer.current', { name: selected || '—' }) }}</div>
 
-    <div v-if="!printers.length" class="empty">还没有读到打印机（printer.list 未返回）</div>
+    <div v-if="!printers.length" class="empty">{{ t('printer.empty') }}</div>
 
     <button
       v-for="printer in shown"
@@ -52,11 +55,20 @@ const shown = computed(() => {
     >
       <span class="head">
         <span class="name">{{ printer.name }}</span>
-        <span class="tag" :class="printer.source">{{ printer.source === 'user' ? '用户' : '系统' }}</span>
+        <span class="tag" :class="printer.source">
+          {{ printer.source === 'user' ? t('printer.user') : t('printer.system') }}
+        </span>
       </span>
       <span class="meta">
-        {{ printer.model || '未标机型' }} · {{ printer.bed[0].toFixed(0) }}×{{ printer.bed[1].toFixed(0) }}×{{ printer.printable_height.toFixed(0) }} mm
-        · 喷嘴 {{ printer.nozzles.map((n) => n.toFixed(2)).join(' / ') || '—' }}
+        {{ printer.model || t('printer.nomodel') }} ·
+        {{
+          t('printer.size', {
+            width: printer.bed[0].toFixed(0),
+            depth: printer.bed[1].toFixed(0),
+            height: printer.printable_height.toFixed(0),
+          })
+        }}
+        · {{ t('printer.nozzles', { nozzles: printer.nozzles.map((n) => n.toFixed(2)).join(' / ') || '—' }) }}
       </span>
     </button>
   </section>

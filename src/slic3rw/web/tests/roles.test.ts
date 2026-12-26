@@ -15,7 +15,7 @@ describe('roleStyle', () => {
     const first = roleStyle('weird_role', 7)
     const second = roleStyle('weird_role', 7)
     expect(first.colour).toBe(second.colour)
-    expect(first.label).toBe('weird_role')
+    expect(first.name).toBe('weird_role')
   })
 
   it('gives different unknown roles different colours', () => {

@@ -17,11 +17,11 @@ export interface OptionGroup {
 
 /** Options grouped by the `category` ConfigOptionDef carries, in the order the definitions list
  *  them — which is the order the wx settings tree shows, since it walks the same list. */
-export function groupOptions(options: PresetOption[]): OptionGroup[] {
+export function groupOptions(options: PresetOption[], otherLabel = '其它'): OptionGroup[] {
   const groups: OptionGroup[] = []
   const index = new Map<string, OptionGroup>()
   for (const option of options) {
-    const category = option.category || '其它'
+    const category = option.category || otherLabel
     let group = index.get(category)
     if (!group) {
       group = { category, options: [] }

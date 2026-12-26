@@ -27,6 +27,7 @@ import {
   type SupportsPreview,
   type ToolpathPreview,
 } from '../lib/slicer'
+import { t } from './i18n'
 
 /** The three tabs of the wx app that have nothing to do with slicing (Device, Calibration) are not
  *  here: this workbench is the Prepare/Preview half of the program. */
@@ -123,7 +124,7 @@ export function useWorkbench() {
   function fail(e: unknown) {
     const message = e instanceof Error ? e.message : String(e)
     error.value = message
-    note(`错误：${message}`)
+    note(t('app.error', { message }))
   }
 
   async function refreshDocument() {
@@ -166,7 +167,7 @@ export function useWorkbench() {
       await refreshPresets()
       await refreshMachine()
       connected.value = true
-      note('已连接切片服务')
+      note(t('log.connected'))
     } catch (e) {
       connected.value = false
       fail(e)
@@ -190,7 +191,7 @@ export function useWorkbench() {
   function loadModel() {
     const path = modelPath.value.trim()
     if (!path) {
-      error.value = '先填模型文件路径（STL / 3MF / OBJ）'
+      error.value = t('err.modelPath')
       return
     }
     void run(async () => {
@@ -199,7 +200,7 @@ export function useWorkbench() {
         path,
       })
       await refreshDocument()
-      note(`已导入 ${path}（现有 ${added.objects.length} 个对象）`)
+      note(t('log.imported', { path, objects: added.objects.length }))
     })
   }
 
@@ -208,33 +209,33 @@ export function useWorkbench() {
       await client.call('document.new')
       clearPreview()
       await refreshDocument()
-      note('新建工程')
+      note(t('log.new'))
     })
   }
 
   function openProject() {
     const path = projectPath.value.trim()
     if (!path) {
-      error.value = '先填工程文件路径（.3mf）'
+      error.value = t('err.projectPath')
       return
     }
     void run(async () => {
       await client.call('document.open', { path })
       clearPreview()
       await refreshDocument()
-      note(`已打开 ${path}`)
+      note(t('log.opened', { path }))
     })
   }
 
   function saveProject() {
     const path = projectPath.value.trim()
     if (!path) {
-      error.value = '先填工程文件路径（.3mf）'
+      error.value = t('err.projectPath')
       return
     }
     void run(async () => {
       const saved = await client.call<{ path: string; size: number }>('document.save', { path })
-      note(`工程已保存 ${saved.path}（${(saved.size / 1024).toFixed(0)} KB）`)
+      note(t('log.saved', { path: saved.path, size: (saved.size / 1024).toFixed(0) }))
     })
   }
 
@@ -244,7 +245,7 @@ export function useWorkbench() {
     void run(async () => {
       await client.call('object.remove', { id })
       await refreshDocument()
-      note('已移除对象')
+      note(t('log.objectRemoved'))
     })
   }
 
@@ -254,7 +255,7 @@ export function useWorkbench() {
     void run(async () => {
       const out = await client.call<{ ids: number[] }>('object.duplicate', { id, count: 1 })
       await refreshDocument()
-      note(`已复制为 #${out.ids.join(', #')}`)
+      note(t('log.objectDuplicated', { ids: out.ids.join(', #') }))
     })
   }
 
@@ -264,7 +265,7 @@ export function useWorkbench() {
     void run(async () => {
       await client.call('object.transform', { id, translate: [move.value.x, move.value.y, move.value.z] })
       await refreshDocument()
-      note(`已移动 (${move.value.x}, ${move.value.y}, ${move.value.z})`)
+      note(t('log.moved', { x: move.value.x, y: move.value.y, z: move.value.z }))
     })
   }
 
@@ -274,7 +275,7 @@ export function useWorkbench() {
     void run(async () => {
       await client.call('object.transform', { id, rotate: rotateDeg.value })
       await refreshDocument()
-      note(`已旋转 ${rotateDeg.value}°`)
+      note(t('log.rotated', { degrees: rotateDeg.value }))
     })
   }
 
@@ -284,14 +285,14 @@ export function useWorkbench() {
     void run(async () => {
       await client.call('object.transform', { id, scale: scaleFactor.value })
       await refreshDocument()
-      note(`已缩放 ×${scaleFactor.value}`)
+      note(t('log.scaled', { factor: scaleFactor.value }))
     })
   }
 
   function arrange() {
     void run(async () => {
       await client.call('object.arrange', { plate: state.value?.current_plate ?? 1 })
-      note('正在排列…')
+      note(t('log.arranging'))
     })
   }
 
@@ -305,7 +306,7 @@ export function useWorkbench() {
     void run(async () => {
       await client.call('plate.add', {})
       await refreshDocument()
-      note('已新增盘')
+      note(t('log.plateAdded'))
     })
   }
 
@@ -323,7 +324,7 @@ export function useWorkbench() {
     void run(async () => {
       const out = await client.call<{ plate: number; plates: number }>('plate.duplicate', { plate })
       await refreshDocument()
-      note(`已复制为盘 ${out.plate}（共 ${out.plates} 盘）`)
+      note(t('log.plateDuplicated', { plate: out.plate, plates: out.plates }))
     })
   }
 
@@ -332,7 +333,7 @@ export function useWorkbench() {
       const out = await client.call<{ plates: number }>('plate.remove', { plate })
       clearPreview()
       await refreshDocument()
-      note(`已删除盘 ${plate}（剩 ${out.plates} 盘）`)
+      note(t('log.plateRemoved', { plate, plates: out.plates }))
     })
   }
 
@@ -342,7 +343,7 @@ export function useWorkbench() {
     void run(async () => {
       await client.call('plate.rename', { plate, name: trimmed })
       await refreshDocument()
-      note(`盘 ${plate} 改名为「${trimmed}」`)
+      note(t('log.plateRenamed', { plate, name: trimmed }))
     })
   }
 
@@ -358,7 +359,7 @@ export function useWorkbench() {
       clearPreview()
       await refreshDocument()
       await refreshMachine()
-      note('已切换预设')
+      note(t('log.presetsApplied'))
     })
   }
 
@@ -373,14 +374,14 @@ export function useWorkbench() {
       await client.call('filament.set', { slot, name })
       await refreshMachine()
       await refreshDocument()
-      note(`槽 ${slot} 换成 ${name}`)
+      note(t('log.slotSet', { slot, name }))
     })
   }
 
   function setObjectFilament(id: number, filamentIndex: number) {
     void run(async () => {
       await client.call('object.set_filament', { id, filament: filamentIndex })
-      note(`对象 #${id} 改用槽 ${filamentIndex}`)
+      note(t('log.objectFilament', { id, slot: filamentIndex }))
     })
   }
 
@@ -400,7 +401,7 @@ export function useWorkbench() {
   function switchSettings(kind: SettingsKind) {
     void run(async () => {
       await loadSettings(kind)
-      note(`已载入${kind === 'process' ? '工艺' : kind === 'filament' ? '材料' : '打印机'}设置（${schema.value?.count ?? 0} 项）`)
+      note(t('log.settingsLoaded', { kind: t(`settings.kind.${kind}`), count: schema.value?.count ?? 0 }))
     })
   }
 
@@ -425,7 +426,7 @@ export function useWorkbench() {
     if (!doc) return
     const out = outDir.value.trim()
     if (!out) {
-      error.value = '先填 G-code 输出目录'
+      error.value = t('err.outputDir')
       return
     }
     busy.value = true
@@ -439,7 +440,7 @@ export function useWorkbench() {
           plates: [doc.current_plate],
           export: { dir: out, name: 'plate' },
         })
-        note(`开始切片 ${started.job}`)
+        note(t('log.sliceStarted', { job: started.job }))
       } catch (e) {
         busy.value = false
         idle.value = true
@@ -451,7 +452,7 @@ export function useWorkbench() {
   function cancel() {
     void run(async () => {
       await client.call('job.cancel', {})
-      note('已请求取消')
+      note(t('log.sliceCancelRequested'))
     })
   }
 
@@ -460,7 +461,7 @@ export function useWorkbench() {
     busy.value = false
     idle.value = true
     if (!payload.ok) {
-      note(`切片失败：${payload.error ?? '未知原因'}`)
+      note(t('log.sliceFailed', { reason: payload.error ?? t('err.unknown') }))
       return
     }
     try {
@@ -469,7 +470,7 @@ export function useWorkbench() {
         { job: payload.job },
       )
       gcodePath.value = result.result.files[0]?.path ?? ''
-      note(`切片完成：${gcodePath.value}`)
+      note(t('log.sliceDone', { path: gcodePath.value }))
       // Slicing is what makes the preview meaningful, so step into it the way the wx app does when
       // it switches to the Preview tab after a slice — and pick up the thumbnail the G-code now
       // carries.
@@ -508,7 +509,7 @@ export function useWorkbench() {
       const visible: Record<number, boolean> = {}
       for (const role of full.roles) visible[role.id] = true
       roleVisible.value = visible
-      note(`工具路径：${full.layer_count} 层 / ${full.roles.length} 种角色`)
+      note(t('log.toolpath', { layers: full.layer_count, roles: full.roles.length }))
     } catch (e) {
       fail(e)
     } finally {
@@ -526,7 +527,7 @@ export function useWorkbench() {
     try {
       thumbnail.value = await client.call<GcodeThumbnail>('gcode.thumbnail', {})
       if (!thumbnail.value.found)
-        note(`G-code 里没有预览图：${thumbnail.value.reason ?? '未知原因'}`)
+        note(t('log.noThumbnail', { reason: thumbnail.value.reason ?? t('err.unknown') }))
     } catch (e) {
       fail(e)
     }
@@ -545,7 +546,7 @@ export function useWorkbench() {
       })
       preview.value = full
       layerLimit.value = full.layers.length
-      note(`层预览：${full.layer_count} 层`)
+      note(t('log.layerPreview', { count: full.layer_count }))
     } catch (e) {
       fail(e)
     } finally {
@@ -561,7 +562,7 @@ export function useWorkbench() {
     preview.value = null
     try {
       seam.value = await client.call<SeamPreview>('seam.preview', { plate: doc.current_plate })
-      note(`接缝：${seam.value.count} 点`)
+      note(t('log.seam', { count: seam.value.count }))
     } catch (e) {
       fail(e)
     } finally {
@@ -597,7 +598,7 @@ export function useWorkbench() {
       }
       overhangFaces.value = byObject
       const total = Object.values(byObject).reduce((n, list) => n + list.length, 0)
-      note(`悬垂面：${total} 个（角度 ${out.angle}°）`)
+      note(t('log.overhang', { count: total, angle: out.angle }))
     } catch (e) {
       fail(e)
     } finally {
@@ -617,7 +618,7 @@ export function useWorkbench() {
       const out = await client.call<SupportsPreview>('supports.preview', { plate: doc.current_plate })
       supports.value = out.volumes
       const enforcers = out.volumes.filter((v) => v.role === 'enforcer').length
-      note(`支撑：${enforcers} 个强制区 / ${out.volumes.length - enforcers} 个阻挡区`)
+      note(t('log.supports', { enforcers, blockers: out.volumes.length - enforcers }))
     } catch (e) {
       fail(e)
     } finally {
@@ -635,18 +636,20 @@ export function useWorkbench() {
           const payload = data as { phase?: string; percent?: number; layer?: number }
           percent.value = payload.percent ?? percent.value
           phase.value =
-            payload.layer !== undefined ? `${payload.phase ?? ''} 第 ${payload.layer} 层` : (payload.phase ?? '')
+            payload.layer !== undefined
+              ? t('phase.layer', { phase: payload.phase ?? '', layer: payload.layer })
+              : (payload.phase ?? '')
         } else if (event === 'job_done') {
           void afterJobDone(data)
         } else if (event === 'arrange.done') {
           busy.value = false
           void refreshDocument()
-          note('排列完成')
+          note(t('log.arranged'))
         }
       },
       (open) => {
         connected.value = open
-        if (!open) note('事件流断开，正在重连…')
+        if (!open) note(t('log.eventsClosed'))
       },
     )
   }

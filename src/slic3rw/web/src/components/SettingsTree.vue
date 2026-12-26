@@ -11,6 +11,9 @@
 import { computed, ref, watch } from 'vue'
 import type { PresetOption, PresetSchema, SettingsKind } from '../lib/slicer'
 import { fieldKind, filterOptions, formatValue, groupOptions, parseValue } from '../lib/settings'
+import { useI18n } from '../composables/i18n'
+
+const { t } = useI18n()
 
 const props = defineProps<{
   schema: PresetSchema | null
@@ -26,16 +29,18 @@ const emit = defineEmits<{
   (e: 'set', key: string, value: string | number | boolean): void
 }>()
 
-const kinds: { id: SettingsKind; title: string }[] = [
-  { id: 'process', title: '工艺' },
-  { id: 'filament', title: '材料' },
-  { id: 'printer', title: '打印机' },
+const kinds: { id: SettingsKind; key: string }[] = [
+  { id: 'process', key: 'settings.kind.process' },
+  { id: 'filament', key: 'settings.kind.filament' },
+  { id: 'printer', key: 'settings.kind.printer' },
 ]
 
 const edited = ref<Record<string, string>>({})
 const open = ref<Record<string, boolean>>({})
 
-const groups = computed(() => groupOptions(filterOptions(props.schema?.options ?? [], props.query)))
+const groups = computed(() =>
+  groupOptions(filterOptions(props.schema?.options ?? [], props.query), t('settings.other')),
+)
 
 // A local edit belongs to the page it was typed on, so switching kind starts from the config again
 // rather than carrying another preset's strings into these rows.
@@ -95,21 +100,21 @@ function toggleCategory(category: string) {
           :data-settings="item.id"
           @click="emit('switch', item.id)"
         >
-          {{ item.title }}
+          {{ t(item.key) }}
         </button>
       </div>
       <input
         class="search"
         :value="query"
-        placeholder="搜索选项（名称 / 键 / 说明）"
+        :placeholder="t('settings.search')"
         data-control="settings-search"
         @input="emit('update:query', ($event.target as HTMLInputElement).value)"
       />
-      <span class="count">{{ schema?.count ?? 0 }} 项</span>
+      <span class="count">{{ t('settings.count', { count: schema?.count ?? 0 }) }}</span>
     </div>
 
-    <div v-if="!schema" class="empty">还没有读到选项定义（preset.schema 未返回）</div>
-    <div v-else-if="!groups.length" class="empty">没有匹配的选项</div>
+    <div v-if="!schema" class="empty">{{ t('settings.empty') }}</div>
+    <div v-else-if="!groups.length" class="empty">{{ t('settings.noMatch') }}</div>
 
     <div v-for="group in groups" :key="group.category" class="group">
       <button class="category" :data-category="group.category" @click="toggleCategory(group.category)">
@@ -150,7 +155,9 @@ function toggleCategory(category: string) {
             </select>
           </template>
           <template v-else-if="fieldKind(option) === 'unsupported'">
-            <span class="na" :title="`${option.type} 暂未提供编辑器`">（{{ option.type }}）</span>
+            <span class="na" :title="t('settings.unsupported', { type: option.type })">
+              {{ t('settings.unsupported', { type: option.type }) }}
+            </span>
           </template>
           <template v-else>
             <input

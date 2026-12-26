@@ -13,6 +13,9 @@
 import type { GcodeThumbnail, LayerPreview, ToolpathPreview } from '../lib/slicer'
 import { legendFor } from '../lib/roles'
 import type { PreviewKind } from '../composables/workbench'
+import { useI18n } from '../composables/i18n'
+
+const { t, roleLabel } = useI18n()
 
 const props = defineProps<{
   kind: PreviewKind
@@ -52,12 +55,12 @@ function pick(id: PreviewKind) {
   else emit('off')
 }
 
-const modes: { id: PreviewKind; title: string }[] = [
-  { id: 'toolpath', title: '工具路径' },
-  { id: 'layer', title: '层' },
-  { id: 'seam', title: '接缝' },
-  { id: 'overhang', title: '悬垂' },
-  { id: 'supports', title: '支撑' },
+const modes: { id: PreviewKind; key: string }[] = [
+  { id: 'toolpath', key: 'preview.toolpath' },
+  { id: 'layer', key: 'preview.layer' },
+  { id: 'seam', key: 'preview.seam' },
+  { id: 'overhang', key: 'preview.overhang' },
+  { id: 'supports', key: 'preview.supports' },
 ]
 
 const legend = () => legendFor(props.toolpath?.roles ?? [])
@@ -67,7 +70,7 @@ const dataUri = (thumb: GcodeThumbnail) => `data:${thumb.mime ?? 'image/png'};ba
 <template>
   <footer class="previewbar">
     <div class="slider" v-if="kind === 'toolpath' && toolpath">
-      <span class="label">第 {{ layerLimit }} / {{ toolpath.layer_count }} 层</span>
+      <span class="label">{{ t('preview.layers', { current: layerLimit, total: toolpath.layer_count }) }}</span>
       <input
         type="range"
         min="1"
@@ -76,10 +79,10 @@ const dataUri = (thumb: GcodeThumbnail) => `data:${thumb.mime ?? 'image/png'};ba
         data-control="layer-slider"
         @input="emit('update:layerLimit', Number(($event.target as HTMLInputElement).value))"
       />
-      <span class="label">Z {{ toolpath.layers[layerLimit - 1]?.z.toFixed(2) ?? '—' }} mm</span>
+      <span class="label">{{ t('preview.z', { z: toolpath.layers[layerLimit - 1]?.z.toFixed(2) ?? '—' }) }}</span>
     </div>
     <div class="slider" v-else-if="kind === 'layer' && preview">
-      <span class="label">第 {{ layerLimit }} / {{ preview.layer_count }} 层</span>
+      <span class="label">{{ t('preview.layers', { current: layerLimit, total: preview.layer_count }) }}</span>
       <input
         type="range"
         min="1"
@@ -88,14 +91,14 @@ const dataUri = (thumb: GcodeThumbnail) => `data:${thumb.mime ?? 'image/png'};ba
         data-control="layer-slider"
         @input="emit('update:layerLimit', Number(($event.target as HTMLInputElement).value))"
       />
-      <span class="label">Z {{ currentZ?.toFixed(2) ?? '—' }} mm</span>
+      <span class="label">{{ t('preview.z', { z: currentZ?.toFixed(2) ?? '—' }) }}</span>
     </div>
     <div class="slider" v-else-if="!idle">
-      <span class="label">{{ phase || '切片中' }} {{ percent }}%</span>
+      <span class="label">{{ phase || t('preview.slicing') }} {{ percent }}%</span>
       <progress :value="percent" max="100" />
     </div>
     <div class="slider" v-else>
-      <span class="label">{{ gcodePath || '尚无 G-code' }}</span>
+      <span class="label">{{ gcodePath || t('preview.nogcode') }}</span>
     </div>
 
     <div class="chips">
@@ -108,16 +111,18 @@ const dataUri = (thumb: GcodeThumbnail) => `data:${thumb.mime ?? 'image/png'};ba
         :disabled="busy"
         @click="pick(mode.id)"
       >
-        {{ mode.title }}
+        {{ t(mode.key) }}
       </button>
-      <button class="chip" :class="{ active: kind === 'none' }" :disabled="busy" @click="emit('off')">关闭</button>
+      <button class="chip" :class="{ active: kind === 'none' }" :disabled="busy" @click="emit('off')">
+        {{ t('preview.off') }}
+      </button>
       <label class="check">
         <input
           type="checkbox"
           :checked="showTravel"
           @change="emit('update:showTravel', ($event.target as HTMLInputElement).checked)"
         />
-        空驶
+        {{ t('preview.travel') }}
       </label>
     </div>
 
@@ -128,20 +133,23 @@ const dataUri = (thumb: GcodeThumbnail) => `data:${thumb.mime ?? 'image/png'};ba
         class="item"
         :class="{ off: roleVisible[item.id] === false }"
         :data-role="item.name"
-        :title="`${item.label}：点击隐藏/显示`"
+        :title="t('legend.toggle', { label: roleLabel(item.name) })"
         @click="emit('toggle-role', item.id)"
       >
-        <i class="swatch" :style="{ background: item.colour }" />{{ item.label }}
+        <i class="swatch" :style="{ background: item.colour }" />{{ roleLabel(item.name) }}
       </button>
     </div>
     <div v-else class="legend">
-      <span class="item"><i class="swatch extrusion" />挤出</span>
-      <span class="item"><i class="swatch support" />支撑</span>
-      <span class="item"><i class="swatch travel" />空驶</span>
+      <span class="item"><i class="swatch extrusion" />{{ t('legend.extrusion') }}</span>
+      <span class="item"><i class="swatch support" />{{ t('legend.support') }}</span>
+      <span class="item"><i class="swatch travel" />{{ t('legend.travel') }}</span>
     </div>
 
-    <figure v-if="thumbnail?.found" class="thumb" data-control="gcode-thumbnail" title="G-code 内嵌预览图">
-      <img :src="dataUri(thumbnail)" :alt="`G-code 预览图 ${thumbnail.width}×${thumbnail.height}`" />
+    <figure v-if="thumbnail?.found" class="thumb" data-control="gcode-thumbnail" :title="t('thumb.title')">
+      <img
+        :src="dataUri(thumbnail)"
+        :alt="t('thumb.alt', { width: thumbnail.width ?? 0, height: thumbnail.height ?? 0 })"
+      />
       <figcaption>{{ thumbnail.width }}×{{ thumbnail.height }}</figcaption>
     </figure>
   </footer>

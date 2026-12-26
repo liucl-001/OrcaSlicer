@@ -9,9 +9,12 @@
 // shown disabled and its tooltip names the RPC it waits for — that is better than hiding it, because
 // hiding it makes the gap invisible and the gap is what this port has to close.
 
+import { useI18n } from '../composables/i18n'
+
 interface Tool {
   name: string
-  title: string
+  /** Message key of the tooltip; the short label is `tool.short.<name>`. */
+  key: string
   /** Method that has to exist before this button can do anything; empty when it already can. */
   needs?: string
   run?: () => void
@@ -25,30 +28,29 @@ const props = defineProps<{
   onLoad: () => void
 }>()
 
+const { t } = useI18n()
+
 const tools: Tool[] = [
-  { name: 'add', title: '添加模型', run: props.onLoad },
-  { name: 'addplate', title: '加盘', run: props.onAddPlate },
-  { name: 'orient', title: '自动摆正', needs: 'object.orient' },
-  { name: 'arrange', title: '自动排列', run: props.onArrange },
-  { name: 'more', title: '增加实例', needs: 'object.add_instance', divider: true },
-  { name: 'fewer', title: '减少实例', needs: 'object.remove_instance' },
-  { name: 'splitobjects', title: '拆成对象', needs: 'object.split' },
-  { name: 'splitvolumes', title: '拆成部件', needs: 'object.split' },
-  { name: 'layerheight', title: '可变层高', needs: 'layer.edit' },
+  { name: 'add', key: 'tool.add', run: props.onLoad },
+  { name: 'addplate', key: 'tool.addplate', run: props.onAddPlate },
+  { name: 'orient', key: 'tool.orient', needs: 'object.orient' },
+  { name: 'arrange', key: 'tool.arrange', run: props.onArrange },
+  { name: 'more', key: 'tool.more', needs: 'object.add_instance', divider: true },
+  { name: 'fewer', key: 'tool.fewer', needs: 'object.remove_instance' },
+  { name: 'splitobjects', key: 'tool.splitobjects', needs: 'object.split' },
+  { name: 'splitvolumes', key: 'tool.splitvolumes', needs: 'object.split' },
+  { name: 'layerheight', key: 'tool.layerheight', needs: 'layer.edit' },
 ]
 
 // The wx toolbar is icon-only; the web one has no icon set to borrow, so each tool is a short
 // label. The name stays the wx internal name so it can be matched to the original by eye.
-const labels: Record<string, string> = {
-  add: '＋',
-  addplate: '盘＋',
-  orient: '摆正',
-  arrange: '排列',
-  more: '实例＋',
-  fewer: '实例－',
-  splitobjects: '拆对象',
-  splitvolumes: '拆部件',
-  layerheight: '层高',
+function shortLabel(tool: Tool): string {
+  return t(`tool.short.${tool.name}`)
+}
+
+function tip(tool: Tool): string {
+  const title = t(tool.key)
+  return tool.needs ? t('tool.needs', { title, method: tool.needs }) : title
 }
 </script>
 
@@ -60,11 +62,11 @@ const labels: Record<string, string> = {
         class="tool"
         :class="{ todo: !!tool.needs }"
         :disabled="!tool.run"
-        :title="tool.needs ? `${tool.title}（待服务端接口 ${tool.needs}）` : tool.title"
+        :title="tip(tool)"
         :data-tool="tool.name"
         @click="tool.run?.()"
       >
-        {{ labels[tool.name] }}
+        {{ shortLabel(tool) }}
       </button>
     </template>
   </div>

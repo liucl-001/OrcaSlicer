@@ -20,8 +20,11 @@ import SettingsTree from './SettingsTree.vue'
 import { watch } from 'vue'
 import type { ParamPage } from '../composables/workbench'
 import type { useWorkbench } from '../composables/workbench'
+import { useI18n } from '../composables/i18n'
 
 const props = defineProps<{ wb: ReturnType<typeof useWorkbench> }>()
+
+const { t } = useI18n()
 
 /** Each of the three settings pages edits a different preset, so opening one loads that preset's
  *  option set and values. The wx tabs do the same switch when they are selected. */
@@ -34,12 +37,12 @@ watch(
   },
 )
 
-const pages: { id: ParamPage; title: string }[] = [
-  { id: 'global', title: '全局' },
-  { id: 'objects', title: '对象' },
-  { id: 'layer', title: '层' },
-  { id: 'filament', title: '材料' },
-  { id: 'printer', title: '打印机' },
+const pages: { id: ParamPage; key: string }[] = [
+  { id: 'global', key: 'page.global' },
+  { id: 'objects', key: 'page.objects' },
+  { id: 'layer', key: 'page.layer' },
+  { id: 'filament', key: 'page.filament' },
+  { id: 'printer', key: 'page.printer' },
 ]
 
 function box(b: { min: [number, number, number]; max: [number, number, number] }): string {
@@ -59,7 +62,7 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
         :data-page="item.id"
         @click="wb.page.value = item.id"
       >
-        {{ item.title }}
+        {{ t(item.key) }}
       </button>
     </nav>
 
@@ -67,7 +70,7 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
          prints with. -->
     <section v-if="wb.page.value === 'objects'" class="body">
       <div class="objects">
-        <div v-if="!wb.state.value?.objects.length" class="empty">还没有对象</div>
+        <div v-if="!wb.state.value?.objects.length" class="empty">{{ t('objects.empty') }}</div>
         <div
           v-for="object in wb.state.value?.objects"
           :key="object.id"
@@ -77,7 +80,7 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
           @click="wb.selectObject(object.id)"
         >
           <span class="name">{{ object.name }}</span>
-          <span class="meta">{{ object.volumes }} 体 / {{ object.instances }} 实例</span>
+          <span class="meta">{{ t('objects.meta', { volumes: object.volumes, instances: object.instances }) }}</span>
           <span class="meta">{{ box(object.bbox) }} mm</span>
           <select
             class="filament"
@@ -86,13 +89,13 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
             @click.stop
             @change="wb.setObjectFilament(object.id, Number(($event.target as HTMLSelectElement).value))"
           >
-            <option v-for="n in Math.max(wb.extruders.value, 1)" :key="n" :value="n">槽 {{ n }}</option>
+            <option v-for="n in Math.max(wb.extruders.value, 1)" :key="n" :value="n">{{ t('objects.filament', { slot: n }) }}</option>
           </select>
-          <span class="remove" title="移除" @click.stop="wb.removeObject(object.id)">✕</span>
+          <span class="remove" :title="t('common.remove')" @click.stop="wb.removeObject(object.id)">✕</span>
         </div>
       </div>
 
-      <div class="section-title">变换<span class="hint">（原版为画布 gizmo，这里先用数值）</span></div>
+      <div class="section-title">`n        {{ t('section.transform') }}<span class="hint">{{ t('section.transform.hint') }}</span>`n      </div>
       <div class="grid-3">
         <input
           class="num"
@@ -117,7 +120,7 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
         />
       </div>
       <div class="row">
-        <button class="btn" :disabled="wb.busy.value || wb.selected.value === null" @click="wb.applyMove()">移动</button>
+        <button class="btn" :disabled="wb.busy.value || wb.selected.value === null" @click="wb.applyMove()">{{ t('action.move') }}</button>
         <span class="unit">mm</span>
       </div>
 
@@ -126,10 +129,10 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
           class="num"
           type="number"
           :value="wb.rotateDeg.value"
-          title="绕 Z 旋转度数"
+          :title="t('action.rotate')"
           @input="wb.rotateDeg.value = Number(($event.target as HTMLInputElement).value)"
         />
-        <button class="btn" :disabled="wb.busy.value || wb.selected.value === null" @click="wb.applyRotate()">旋转 °</button>
+        <button class="btn" :disabled="wb.busy.value || wb.selected.value === null" @click="wb.applyRotate()">{{ t('action.rotate') }}</button>
       </div>
 
       <div class="grid-2">
@@ -138,17 +141,17 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
           type="number"
           step="0.1"
           :value="wb.scaleFactor.value"
-          title="缩放比例"
+          :title="t('action.scale')"
           @input="wb.scaleFactor.value = Number(($event.target as HTMLInputElement).value)"
         />
-        <button class="btn" :disabled="wb.busy.value || wb.selected.value === null" @click="wb.applyScale()">缩放 ×</button>
+        <button class="btn" :disabled="wb.busy.value || wb.selected.value === null" @click="wb.applyScale()">{{ t('action.scale') }}</button>
       </div>
 
       <div class="row">
-        <button class="btn" :disabled="wb.busy.value || wb.selected.value === null" @click="wb.duplicate()">复制一份</button>
+        <button class="btn" :disabled="wb.busy.value || wb.selected.value === null" @click="wb.duplicate()">{{ t('action.duplicate') }}</button>
       </div>
 
-      <div class="section-title">盘</div>
+      <div class="section-title">{{ t('section.plates') }}</div>
       <div class="plates">
         <button
           v-for="plate in wb.plates.value"
@@ -158,26 +161,26 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
           :data-plate="plate.plate"
           @click="wb.selectPlate(plate.plate)"
         >
-          盘 {{ plate.plate }}<span class="count">{{ plate.objects }}</span>
+          {{ t('plate.index', { plate: plate.plate }) }}<span class="count">{{ plate.objects }}</span>
         </button>
         <button class="plate" :disabled="wb.busy.value" @click="wb.addPlate()">＋</button>
       </div>
 
-      <div class="section-title">缺的接口</div>
+      <div class="section-title">{{ t('section.missing') }}</div>
       <ul class="todo">
-        <li>摆放面 / 切割 / 简化 / 中空：需对应 <code>object.*</code></li>
-        <li>支撑、接缝、多色绘制：需 <code>object.set_face_paint</code></li>
+        <li>{{ t('missing.mesh') }}</li>
+        <li>{{ t('missing.paint') }}</li>
       </ul>
     </section>
 
     <!-- Global: the process settings tree, plus which presets are in force. -->
     <section v-else-if="wb.page.value === 'global'" class="body">
       <dl class="kv">
-        <dt>打印机</dt>
+        <dt>{{ t('kv.printer') }}</dt>
         <dd>{{ wb.state.value?.presets.printer ?? '—' }}</dd>
-        <dt>工艺</dt>
+        <dt>{{ t('kv.process') }}</dt>
         <dd>{{ wb.state.value?.presets.process ?? '—' }}</dd>
-        <dt>材料</dt>
+        <dt>{{ t('kv.filament') }}</dt>
         <dd>{{ wb.state.value?.presets.filaments.join(' / ') || '—' }}</dd>
       </dl>
 
@@ -203,7 +206,7 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
         :busy="wb.busy.value"
         @set-slot="wb.setSlot"
       />
-      <div class="section-title">材料设置</div>
+      <div class="section-title">{{ t('section.settings.filament') }}</div>
       <SettingsTree
         :schema="wb.schema.value"
         :kind="wb.schemaKind.value"
@@ -224,7 +227,7 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
         :busy="wb.busy.value"
         @choose="wb.choosePrinter"
       />
-      <div class="section-title">打印机设置</div>
+      <div class="section-title">{{ t('section.settings.printer') }}</div>
       <SettingsTree
         :schema="wb.schema.value"
         :kind="wb.schemaKind.value"
@@ -239,7 +242,7 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
 
     <section v-else class="body">
       <div class="empty big">
-        <p>层页放逐层参数：层高范围、逐层速度/流量覆盖，靠可变层高（工具条「层高」）与 <code>layer.edit</code>。</p>
+        <p>{{ t('layer.empty') }}</p>
       </div>
     </section>
   </aside>
@@ -472,3 +475,4 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
   word-break: break-all;
 }
 </style>
+

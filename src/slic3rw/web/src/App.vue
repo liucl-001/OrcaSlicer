@@ -18,8 +18,10 @@ import ToolColumn from './components/ToolColumn.vue'
 import TopBar from './components/TopBar.vue'
 import Viewport from './components/Viewport.vue'
 import { useWorkbench } from './composables/workbench'
+import { useI18n } from './composables/i18n'
 
 const wb = useWorkbench()
+const { t } = useI18n()
 
 const layersShown = computed(() => (wb.previewKind.value === 'layer' ? wb.shownLayers.value : null))
 
@@ -61,7 +63,7 @@ onMounted(() => wb.start())
           :show-travel="wb.showTravel.value"
         />
         <ToolColumn :on-arrange="wb.arrange" :on-add-plate="wb.addPlate" :on-load="wb.loadModel" />
-        <div class="stage-label">{{ wb.stage.value === 'prepare' ? '准备' : '预览' }}</div>
+        <div class="stage-label">{{ t(`app.stage.${wb.stage.value}`) }}</div>
       </div>
 
       <RightPanel :wb="wb" />
@@ -105,20 +107,25 @@ onMounted(() => wb.start())
     />
 
     <div class="pathbar">
-      <input v-model="wb.modelPath.value" class="path" placeholder="模型路径（STL / 3MF / OBJ）" title="浏览器打不开本地文件对话框，先填路径" />
-      <button class="btn" :disabled="wb.busy.value" @click="wb.loadModel()">导入</button>
-      <input v-model="wb.projectPath.value" class="path" placeholder="工程路径（.3mf）" />
-      <button class="btn" :disabled="wb.busy.value" @click="wb.newProject()">新建</button>
-      <button class="btn" :disabled="wb.busy.value" @click="wb.openProject()">打开</button>
-      <button class="btn" :disabled="wb.busy.value" @click="wb.saveProject()">保存</button>
-      <input v-model="wb.outDir.value" class="path" placeholder="G-code 输出目录" />
+      <input
+        v-model="wb.modelPath.value"
+        class="path"
+        :placeholder="t('path.model')"
+        :title="t('path.hint')"
+      />
+      <button class="btn" :disabled="wb.busy.value" @click="wb.loadModel()">{{ t('action.import') }}</button>
+      <input v-model="wb.projectPath.value" class="path" :placeholder="t('path.project')" />
+      <button class="btn" :disabled="wb.busy.value" @click="wb.newProject()">{{ t('action.new') }}</button>
+      <button class="btn" :disabled="wb.busy.value" @click="wb.openProject()">{{ t('action.open') }}</button>
+      <button class="btn" :disabled="wb.busy.value" @click="wb.saveProject()">{{ t('action.save') }}</button>
+      <input v-model="wb.outDir.value" class="path" :placeholder="t('path.output')" />
     </div>
 
     <div class="log">
       <span v-for="line in wb.log.value" :key="line.time + line.text" class="line">
         <i>{{ line.time }}</i> {{ line.text }}
       </span>
-      <span v-if="!wb.log.value.length" class="line">尚无日志</span>
+      <span v-if="!wb.log.value.length" class="line">{{ t('log.empty') }}</span>
     </div>
   </div>
 </template>

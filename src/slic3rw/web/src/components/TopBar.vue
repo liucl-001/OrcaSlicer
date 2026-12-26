@@ -10,6 +10,10 @@
 
 import type { PresetItem, PresetLists } from '../lib/slicer'
 import type { Stage } from '../composables/workbench'
+import { LOCALES } from '../lib/i18n'
+import { useI18n } from '../composables/i18n'
+
+const { locale, t, setLocale } = useI18n()
 
 defineProps<{
   stage: Stage
@@ -47,16 +51,20 @@ function names(items: PresetItem[] | undefined): PresetItem[] {
         :data-tab="tab"
         @click="emit('update:stage', tab)"
       >
-        {{ tab === 'prepare' ? '准备' : '预览' }}
+        {{ t(`app.stage.${tab}`) }}
       </button>
-      <span class="dot" :class="{ on: connected }" :title="connected ? '服务已连接' : '服务未连接'" />
+      <span
+        class="dot"
+        :class="{ on: connected }"
+        :title="connected ? t('app.connected') : t('app.disconnected')"
+      />
     </div>
 
     <div class="presets">
       <select
         :value="printer"
         class="combo"
-        title="打印机"
+        :title="t('kv.printer')"
         @change="emit('update:printer', ($event.target as HTMLSelectElement).value); emit('apply-presets')"
       >
         <option v-for="item in names(presets?.printer)" :key="item.name" :value="item.name">
@@ -66,7 +74,7 @@ function names(items: PresetItem[] | undefined): PresetItem[] {
       <select
         :value="process"
         class="combo"
-        title="工艺"
+        :title="t('kv.process')"
         @change="emit('update:process', ($event.target as HTMLSelectElement).value); emit('apply-presets')"
       >
         <option v-for="item in names(presets?.process)" :key="item.name" :value="item.name">
@@ -76,7 +84,7 @@ function names(items: PresetItem[] | undefined): PresetItem[] {
       <select
         :value="filament"
         class="combo"
-        title="材料"
+        :title="t('kv.filament')"
         @change="emit('update:filament', ($event.target as HTMLSelectElement).value); emit('apply-presets')"
       >
         <option v-for="item in names(presets?.filament)" :key="item.name" :value="item.name">
@@ -86,12 +94,25 @@ function names(items: PresetItem[] | undefined): PresetItem[] {
     </div>
 
     <div class="actions">
-      <button class="ghost" disabled title="撤销（待服务端接口 history.undo）">↶</button>
-      <button class="ghost" disabled title="重做（待服务端接口 history.redo）">↷</button>
+      <!-- The wx app switches language under Preferences; a top-bar combo is the one place this shell
+           can offer it without a preferences dialog of its own. -->
+      <select
+        class="combo lang"
+        :value="locale"
+        :title="t('app.language')"
+        data-control="locale"
+        @change="setLocale(($event.target as HTMLSelectElement).value as 'zh-CN' | 'en-US')"
+      >
+        <option v-for="item in LOCALES" :key="item.id" :value="item.id">{{ item.label }}</option>
+      </select>
+      <button class="ghost" disabled :title="t('topbar.undo')">↶</button>
+      <button class="ghost" disabled :title="t('topbar.redo')">↷</button>
       <button class="primary" :disabled="busy || !connected" data-action="slice" @click="emit('slice')">
-        {{ busy ? '切片中…' : '切片' }}
+        {{ busy ? t('topbar.slicing') : t('topbar.slice') }}
       </button>
-      <button v-if="busy" class="ghost" data-action="cancel" @click="emit('cancel')">取消</button>
+      <button v-if="busy" class="ghost" data-action="cancel" @click="emit('cancel')">
+        {{ t('common.cancel') }}
+      </button>
     </div>
   </header>
 </template>
@@ -161,6 +182,10 @@ function names(items: PresetItem[] | undefined): PresetItem[] {
 .actions {
   display: flex;
   gap: 6px;
+}
+
+.lang {
+  max-width: 92px;
 }
 
 .ghost,

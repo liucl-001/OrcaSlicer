@@ -8,6 +8,9 @@
 // object count, and the same verbs the list offers — add, copy, rename, delete, switch.
 import { ref } from 'vue'
 import type { PlateInfo } from '../lib/slicer'
+import { useI18n } from '../composables/i18n'
+
+const { t } = useI18n()
 
 const props = defineProps<{
   plates: PlateInfo[]
@@ -49,10 +52,12 @@ function commitRename() {
         :data-plate="plate.plate"
         @click="pick(plate.plate)"
       >
-        <span class="index">盘 {{ plate.plate }}</span>
+        <span class="index">{{ t('plate.index', { plate: plate.plate }) }}</span>
         <span class="count">{{ plate.objects }}</span>
       </button>
-      <button class="tool" :disabled="busy" data-plate-action="add" title="新增空盘" @click="emit('add')">＋</button>
+      <button class="tool" :disabled="busy" data-plate-action="add" :title="t('plate.add')" @click="emit('add')">
+        ＋
+      </button>
     </div>
 
     <div class="actions">
@@ -60,31 +65,31 @@ function commitRename() {
         class="tool"
         :disabled="busy || target === null"
         data-plate-action="duplicate"
-        title="复制所选盘"
+        :title="t('plate.duplicate')"
         @click="target !== null && emit('duplicate', target)"
       >
-        复制盘
+        {{ t('plate.duplicate') }}
       </button>
       <button
         class="tool"
         :disabled="busy || target === null || plates.length <= 1"
         data-plate-action="remove"
-        :title="plates.length <= 1 ? '最后一张盘不能删' : '删除所选盘'"
+        :title="plates.length <= 1 ? t('plate.last') : t('plate.remove')"
         @click="target !== null && emit('remove', target)"
       >
-        删除盘
+        {{ t('plate.remove') }}
       </button>
       <input
         class="name"
         :value="name"
         :disabled="busy || target === null"
-        placeholder="盘名"
+        :placeholder="t('plate.name')"
         data-plate-action="name"
         @input="emit('update:name', ($event.target as HTMLInputElement).value)"
         @keyup.enter="commitRename"
       />
       <button class="tool" :disabled="busy || target === null" data-plate-action="rename" @click="commitRename">
-        改名
+        {{ t('plate.rename') }}
       </button>
     </div>
   </div>

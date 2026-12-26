@@ -96,6 +96,21 @@ leave the row marked missing. Hiding the gap makes the port look finished while 
 Layout comes from the same sheet: page tabs on top, tool column over the canvas, parameter pages on
 the right, preview slider and legend along the bottom. Do not rearrange it into something tidier.
 
+## 7c. Text
+
+Every string the studio shows comes from the message tables in `web/src/lib/i18n.ts`, reached through
+`useI18n().t()` (components) or the exported `t()` (the workbench's log lines). No Chinese, English or
+any other literal in a component, and no string built by gluing translated words together: one key, one
+complete sentence, `{placeholders}` for the values.
+
+Both tables must carry the same keys and the same placeholders — `tests/i18n.test.ts` fails otherwise,
+which is what stops a half-translated page from shipping. A key missing at runtime renders as the key
+itself, never as an empty label, so a gap is visible instead of silent.
+
+Option labels, tooltips and category names inside the settings tree are **not** in these tables: they
+come from `ConfigOptionDef` in `print_config.cpp` and are translated by libslic3r, the same source the
+wx tabs read. Translating them again here would be a second answer that drifts from the first.
+
 ## 8. Build and test
 
 `cmake`, `ctest` and `git` are **not on `PATH`** in this environment; call them by full path
