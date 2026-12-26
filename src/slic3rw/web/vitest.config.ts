@@ -4,12 +4,18 @@
 // See the LICENSE file in src/slic3rw for the full text.
 
 // Kept apart from vite.config.ts on purpose: vitest carries its own copy of Vite, and mixing the two
-// sets of types in one file makes the config itself a type error. The tests here cover the plain
-// TypeScript modules — the scene builders and the RPC client — so they need no Vue plugin at all.
+// sets of types in one file makes the config itself a type error. The tests cover the plain TypeScript
+// modules (the RPC client, the scene builders, the view table) and, since the page was split into tabs,
+// the components that decide what each tab shows — so the Vue plugin is needed here too.
 
 import { defineConfig } from 'vitest/config'
+import vue from '@vitejs/plugin-vue'
 
 export default defineConfig({
+  // `as never`: the plugin is typed against the top-level Vite while this config is typed against
+  // vitest's bundled copy. They are the same plugin at runtime; only the type identities differ, and
+  // casting here is what keeps this file type-checkable as its own comment above warns.
+  plugins: [vue() as never],
   test: {
     environment: 'jsdom',
     include: ['tests/**/*.test.ts'],

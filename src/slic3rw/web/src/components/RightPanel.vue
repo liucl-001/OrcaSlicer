@@ -95,7 +95,9 @@ function box(b: { min: [number, number, number]; max: [number, number, number] }
         </div>
       </div>
 
-      <div class="section-title">`n        {{ t('section.transform') }}<span class="hint">{{ t('section.transform.hint') }}</span>`n      </div>
+      <div class="section-title">
+        {{ t('section.transform') }}<span class="hint">{{ t('section.transform.hint') }}</span>
+      </div>
       <div class="grid-3">
         <input
           class="num"

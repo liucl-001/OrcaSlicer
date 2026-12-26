@@ -32,6 +32,9 @@ const ZH: MessageTable = {
   // frame
   'app.stage.prepare': '准备',
   'app.stage.preview': '预览',
+  'app.stage.device': '设备',
+  'status.log': '日志',
+  'section.project': '工程',
   'app.connected': '服务已连接',
   'app.disconnected': '服务未连接',
   'app.error': '错误：{message}',
@@ -254,6 +257,9 @@ const ZH: MessageTable = {
 const EN: MessageTable = {
   'app.stage.prepare': 'Prepare',
   'app.stage.preview': 'Preview',
+  'app.stage.device': 'Device',
+  'status.log': 'Log',
+  'section.project': 'Project',
   'app.connected': 'Service connected',
   'app.disconnected': 'Service not connected',
   'app.error': 'Error: {message}',

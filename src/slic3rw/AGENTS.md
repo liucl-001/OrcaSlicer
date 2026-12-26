@@ -99,6 +99,13 @@ leave the row marked missing. Hiding the gap makes the port look finished while 
 Layout comes from the same sheet: page tabs on top, tool column over the canvas, parameter pages on
 the right, preview slider and legend along the bottom. Do not rearrange it into something tidier.
 
+Since D-026 the tabs are real screens: Prepare and Preview share the left rail (file verbs, machine
+summary, plates), the canvas and the parameter tree, and Preview adds the preview strip under the
+canvas; Device is its own screen with the machine list and the filament slots and nothing else. The
+bottom of the window is a single status line — the log opens over the canvas from it, it is never a
+permanent band. One widget serves both orientations (see `PlateBar`'s `column`); do not copy a
+component to get a second layout.
+
 ## 7c. Text
 
 Every string the studio shows comes from the message tables in `web/src/lib/i18n.ts`, reached through

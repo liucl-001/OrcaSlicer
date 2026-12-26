@@ -3,20 +3,27 @@
      You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
      See the LICENSE file in src/slic3rw for the full text. -->
 <script setup lang="ts">
-// The shell of the wx main window, ported page by page: top bar, canvas with the tool column over it,
-// parameter panel on the right, preview strip along the bottom. docs/gui-parity.md is the list this
-// layout is copied from; anything on screen should be traceable to a row there.
+// The wx main window, page by page: three tabs (Prepare / Preview / Device), and each tab shows only
+// what belongs to it. The layout rules behind this are in docs/decisions.md D-026:
 //
-// The path strip under the top bar stands in for the wx file dialogs. A page cannot open a native file
-// picker for a path on the service's disk, so a path has to be typed until the service grows a browse
-// endpoint. It is marked as a stand-in rather than dressed up as the real thing.
+//   Prepare  left rail (files, machine summary, plates) · canvas with the tool column · parameter panel
+//   Preview  left rail · canvas with the preview strip under it · parameter panel
+//   Device   the machine list and the filament slots, nothing else
+//
+// and the bottom of the window is a single status line, not three stacked bands. The log opens over
+// the canvas from that line when asked; it is not a permanent empty strip.
+//
+// The path fields stand in for the wx file dialogs: a page cannot open a native file picker for a
+// path on the service's disk, so a path is typed until the service grows a browse endpoint.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Notifications from './components/Notifications.vue'
 import ContextMenu from './components/ContextMenu.vue'
+import DevicePage from './components/DevicePage.vue'
+import LeftSidebar from './components/LeftSidebar.vue'
 import ObjectBar from './components/ObjectBar.vue'
-import PlateBar from './components/PlateBar.vue'
 import PreviewBar from './components/PreviewBar.vue'
 import RightPanel from './components/RightPanel.vue'
+import StatusBar from './components/StatusBar.vue'
 import ToolColumn from './components/ToolColumn.vue'
 import TopBar from './components/TopBar.vue'
 import Viewport from './components/Viewport.vue'
@@ -35,6 +42,13 @@ const layersShown = computed(() => (wb.previewKind.value === 'layer' ? wb.shownL
 // driven through the handle it exposes.
 const canvas = ref<InstanceType<typeof Viewport> | null>(null)
 const grid = ref(true)
+
+/** The log is a drawer, closed by default: a status line is enough until something goes wrong. */
+const logOpen = ref(false)
+
+const lastLog = computed(() => wb.log.value[0] ?? null)
+
+const onDevice = computed(() => wb.stage.value === 'device')
 
 function setView(name: ViewName) {
   canvas.value?.view(name)
@@ -80,93 +94,90 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       @cancel="wb.cancel"
     />
 
-    <div class="middle">
-      <div class="canvas">
-        <Viewport
-          ref="canvas"
-          :bed="wb.bed.value"
-          :meshes="wb.meshes.value"
-          :layers="layersShown"
-          :toolpath="wb.previewKind.value === 'toolpath' ? wb.toolpath.value : null"
-          :toolpath-limit="wb.layerLimit.value"
-          :role-visible="wb.roleVisible.value"
-          :seam="wb.previewKind.value === 'seam' ? wb.seam.value : null"
-          :overhang="wb.previewKind.value === 'overhang' ? wb.overhangFaces.value : null"
-          :supports="wb.previewKind.value === 'supports' ? wb.supports.value : []"
-          :show-travel="wb.showTravel.value"
-          :selected="wb.selected.value"
-          :show-grid="grid"
-          :gizmo="wb.gizmo.value"
-          @select="wb.selectObject"
-          @menu="wb.openMenu"
-          @transform="wb.applyTransform"
-        />
-        <ToolColumn :on-arrange="wb.arrange" :on-add-plate="wb.addPlate" :on-load="wb.loadModel" />
-        <ObjectBar v-if="wb.selected.value !== null" :mode="wb.gizmo.value" @mode="wb.gizmo.value = $event" />
-        <ViewBar :grid="grid" @view="setView" @grid="grid = $event" />
-        <div class="stage-label">{{ t(`app.stage.${wb.stage.value}`) }}</div>
-      </div>
+    <div class="body">
+      <!-- Device is a screen of its own: no rail, no parameter tree, no canvas. -->
+      <DevicePage v-if="onDevice" :wb="wb" />
 
-      <RightPanel :wb="wb" />
+      <template v-else>
+        <LeftSidebar :wb="wb" @device="wb.stage.value = 'device'" />
+
+        <div class="center">
+          <div class="canvas">
+            <Viewport
+              ref="canvas"
+              :bed="wb.bed.value"
+              :meshes="wb.meshes.value"
+              :layers="layersShown"
+              :toolpath="wb.previewKind.value === 'toolpath' ? wb.toolpath.value : null"
+              :toolpath-limit="wb.layerLimit.value"
+              :role-visible="wb.roleVisible.value"
+              :seam="wb.previewKind.value === 'seam' ? wb.seam.value : null"
+              :overhang="wb.previewKind.value === 'overhang' ? wb.overhangFaces.value : null"
+              :supports="wb.previewKind.value === 'supports' ? wb.supports.value : []"
+              :show-travel="wb.showTravel.value"
+              :selected="wb.selected.value"
+              :show-grid="grid"
+              :gizmo="wb.gizmo.value"
+              @select="wb.selectObject"
+              @menu="wb.openMenu"
+              @transform="wb.applyTransform"
+            />
+            <ToolColumn :on-arrange="wb.arrange" :on-add-plate="wb.addPlate" :on-load="wb.loadModel" />
+            <ObjectBar v-if="wb.selected.value !== null" :mode="wb.gizmo.value" @mode="wb.gizmo.value = $event" />
+            <ViewBar :grid="grid" @view="setView" @grid="grid = $event" />
+            <div class="stage-label">{{ t(`app.stage.${wb.stage.value}`) }}</div>
+          </div>
+
+          <!-- The preview strip belongs to the Preview tab; on Prepare there is nothing to preview. -->
+          <PreviewBar
+            v-if="wb.stage.value === 'preview'"
+            :kind="wb.previewKind.value"
+            :preview="wb.preview.value"
+            :toolpath="wb.toolpath.value"
+            :role-visible="wb.roleVisible.value"
+            :thumbnail="wb.thumbnail.value"
+            :layer-limit="wb.layerLimit.value"
+            :current-z="wb.currentLayerZ.value"
+            :show-travel="wb.showTravel.value"
+            :busy="wb.previewBusy.value"
+            :percent="wb.percent.value"
+            :phase="wb.phase.value"
+            :idle="wb.idle.value"
+            :gcode-path="wb.gcodePath.value"
+            @update:layer-limit="wb.layerLimit.value = $event"
+            @update:show-travel="wb.showTravel.value = $event"
+            @layers="wb.showLayers"
+            @toolpath="wb.showToolpath"
+            @seam="wb.showSeam"
+            @overhang="wb.showOverhang"
+            @supports="wb.showSupports"
+            @toggle-role="wb.toggleRole"
+            @off="wb.clearPreview"
+          />
+        </div>
+
+        <RightPanel :wb="wb" />
+      </template>
     </div>
 
-    <PlateBar
-      :plates="wb.plates.value"
+    <StatusBar
+      :connected="wb.connected.value"
       :busy="wb.busy.value"
-      :name="wb.plateName.value"
-      @update:name="wb.plateName.value = $event"
-      @add="wb.addPlate"
-      @select="wb.selectPlate"
-      @duplicate="wb.duplicatePlate"
-      @remove="wb.removePlate"
-      @rename="wb.renamePlate"
-    />
-
-    <PreviewBar
-      :kind="wb.previewKind.value"
-      :preview="wb.preview.value"
-      :toolpath="wb.toolpath.value"
-      :role-visible="wb.roleVisible.value"
-      :thumbnail="wb.thumbnail.value"
-      :layer-limit="wb.layerLimit.value"
-      :current-z="wb.currentLayerZ.value"
-      :show-travel="wb.showTravel.value"
-      :busy="wb.previewBusy.value"
       :percent="wb.percent.value"
       :phase="wb.phase.value"
-      :idle="wb.idle.value"
-      :gcode-path="wb.gcodePath.value"
-      @update:layer-limit="wb.layerLimit.value = $event"
-      @update:show-travel="wb.showTravel.value = $event"
-      @layers="wb.showLayers"
-      @toolpath="wb.showToolpath"
-      @seam="wb.showSeam"
-      @overhang="wb.showOverhang"
-      @supports="wb.showSupports"
-      @toggle-role="wb.toggleRole"
-      @off="wb.clearPreview"
+      :last="lastLog"
+      :open="logOpen"
+      @toggle-log="logOpen = !logOpen"
     />
 
-    <div class="pathbar">
-      <input
-        v-model="wb.modelPath.value"
-        class="path"
-        :placeholder="t('path.model')"
-        :title="t('path.hint')"
-      />
-      <button class="btn" :disabled="wb.busy.value" @click="wb.loadModel()">{{ t('action.import') }}</button>
-      <input v-model="wb.projectPath.value" class="path" :placeholder="t('path.project')" />
-      <button class="btn" :disabled="wb.busy.value" @click="wb.newProject()">{{ t('action.new') }}</button>
-      <button class="btn" :disabled="wb.busy.value" @click="wb.openProject()">{{ t('action.open') }}</button>
-      <button class="btn" :disabled="wb.busy.value" @click="wb.saveProject()">{{ t('action.save') }}</button>
-      <input v-model="wb.outDir.value" class="path" :placeholder="t('path.output')" />
-    </div>
-
-    <div class="log">
-      <span v-for="line in wb.log.value" :key="line.time + line.text" class="line">
-        <i>{{ line.time }}</i> {{ line.text }}
-      </span>
-      <span v-if="!wb.log.value.length" class="line">{{ t('log.empty') }}</span>
+    <div v-if="logOpen" class="drawer">
+      <div class="lines">
+        <span v-for="line in wb.log.value" :key="line.time + line.text" class="line">
+          <i>{{ line.time }}</i> {{ line.text }}
+        </span>
+        <span v-if="!wb.log.value.length" class="line">{{ t('log.empty') }}</span>
+      </div>
+      <button class="close" data-action="close-log" @click="logOpen = false">✕</button>
     </div>
 
     <Notifications />
@@ -183,23 +194,32 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 <style scoped>
 .app {
+  position: relative;
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  height: 100%;
   overflow: hidden;
   background: #16181c;
 }
 
-.middle {
+.body {
   display: flex;
   flex: 1;
+  min-height: 0;
+}
+
+.center {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
   min-height: 0;
 }
 
 .canvas {
   position: relative;
   flex: 1;
-  min-width: 0;
+  min-height: 0;
 }
 
 .stage-label {
@@ -214,56 +234,44 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   border-radius: 5px;
 }
 
-.pathbar {
+/* The log opens over the workbench, anchored to the status line that owns it. */
+.drawer {
+  position: absolute;
+  right: 0;
+  bottom: 26px;
+  left: 0;
   display: flex;
-  gap: 6px;
-  padding: 6px 12px;
-  background: #1b1d22;
-  border-top: 1px solid #2c2f36;
-}
-
-.path {
-  flex: 1;
-  min-width: 0;
-  padding: 4px 8px;
-  font-size: 12px;
-  color: var(--fg);
-  background: #22252b;
-  border: 1px solid #333844;
-  border-radius: 5px;
-}
-
-.btn {
-  padding: 4px 10px;
-  font-size: 12px;
-  color: var(--fg);
-  background: #272b32;
-  border: 1px solid #333844;
-  border-radius: 5px;
-  cursor: pointer;
-}
-
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.log {
-  display: flex;
-  flex-direction: column-reverse;
-  height: 92px;
-  overflow-y: auto;
-  padding: 6px 12px;
-  font-size: 11px;
-  color: #8b95a3;
+  max-height: 220px;
+  overflow: hidden;
   background: #14161a;
   border-top: 1px solid #2c2f36;
 }
 
-.log .line i {
+.lines {
+  display: flex;
+  flex: 1;
+  flex-direction: column-reverse;
+  overflow-y: auto;
+  padding: 6px 34px 6px 12px;
+  font-size: 11px;
+  color: #8b95a3;
+}
+
+.line i {
   margin-right: 6px;
   color: #5c6674;
   font-style: normal;
 }
-</style>
 
+.close {
+  position: absolute;
+  right: 6px;
+  top: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+  color: #8b95a3;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+</style>

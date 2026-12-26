@@ -9,11 +9,11 @@
 | 原版 | 源码 | 状态 | 说明 |
 | --- | --- | --- | --- |
 | 顶部工具条 BBLTopbar（预设下拉 + 切片/打印按钮 + 撤销重做） | `MainFrame.cpp:465`、`MainFrame.cpp:2327` | 半 | 预设与切片已有；撤销重做没有 |
-| 页签 Prepare | `MainFrame.cpp:1255` | 缺 | 现在只有一个混合态视图 |
-| 页签 Preview | `MainFrame.cpp:1256` | 缺 | 需要一个独立预览态（层/图例/统计） |
-| 页签 Device / Multi-device / Project / Calibration | `MainFrame.cpp:1615`、`1636`、`1641`、`1647` | 缺 | 设备与标定依赖打印机连接，排在切片主线之后 |
-| 菜单 File / Edit / View / Help | `MainFrame.cpp:3008`–`3260` | 缺 | 撤销、复制粘贴、视图六向、清空工程等 |
-| 底部日志窗 | `MainFrame.cpp:1172` | 有 | 右侧日志区 |
+| 页签 Prepare | `MainFrame.cpp:1255` | 有 | 左栏工程/机器/盘 + 画布工具列 + 右侧参数树（D-026） |
+| 页签 Preview | `MainFrame.cpp:1256` | 有 | 画布下方预览条（层/工具路径/接缝/悬垂/支撑/统计），同一画布 |
+| 页签 Device / Multi-device / Project / Calibration | `MainFrame.cpp:1615`、`1636`、`1641`、`1647` | 半 | Device 已有（打印机列表 + 耗材槽占满整屏）；Multi-device / Project / Calibration 未做 |
+| 菜单 File / Edit / View / Help | `MainFrame.cpp:3008`–`3260` | 半 | 文件动词在左栏（导入/新建/打开/保存 + 三处路径）、视图六向在画布视图条、清空工程在右键菜单；编辑类（撤销重做/复制粘贴）仍缺 |
+| 底部日志窗 | `MainFrame.cpp:1172` | 有 | 收为状态行 + 可展开日志抽屉（D-026） |
 
 ## 2. Prepare 主工具条（画布左上，GLCanvas3D）
 

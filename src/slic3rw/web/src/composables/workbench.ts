@@ -33,9 +33,11 @@ import { error as noticeError, info as noticeInfo, openDialog, success as notice
 import { t } from './i18n'
 import { blankMenu, objectMenu } from '../lib/menu'
 
-/** The three tabs of the wx app that have nothing to do with slicing (Device, Calibration) are not
- *  here: this workbench is the Prepare/Preview half of the program. */
-export type Stage = 'prepare' | 'preview'
+/** The tabs of the wx app (MainFrame.cpp:465): Prepare, Preview and Device. Each stage owns its own
+ *  screen — the Prepare tab does not show the preview strip and the Device tab does not show the
+ *  parameter tree — which is what keeps the window from turning into one pile of every control at
+ *  once (D-026). Calibration is not here yet. */
+export type Stage = 'prepare' | 'preview' | 'device'
 
 /** Right-hand parameter pages, in the order TabCtrl shows them. */
 export type ParamPage = 'global' | 'objects' | 'layer' | 'filament' | 'printer'

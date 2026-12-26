@@ -45,7 +45,7 @@ function names(items: PresetItem[] | undefined): PresetItem[] {
   <header class="topbar">
     <div class="tabs">
       <button
-        v-for="tab in (['prepare', 'preview'] as Stage[])"
+        v-for="tab in (['prepare', 'preview', 'device'] as Stage[])"
         :key="tab"
         class="tab"
         :class="{ active: stage === tab }"

@@ -16,6 +16,8 @@ const props = defineProps<{
   plates: PlateInfo[]
   busy: boolean
   name: string
+  /** `column` stacks the strip for the left rail; the default is the row under the canvas. */
+  column?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -42,7 +44,7 @@ function commitRename() {
 </script>
 
 <template>
-  <div class="strip">
+  <div class="strip" :class="{ column }">
     <div class="plates">
       <button
         v-for="plate in plates"
@@ -103,6 +105,31 @@ function commitRename() {
   padding: 6px 10px;
   background: #1b1d22;
   border-top: 1px solid #2c2f36;
+}
+
+/* In the left rail the strip is a block: plates wrap, the verbs sit under them, the name field takes
+   the row. Same component, same handlers — only the direction changes. */
+.strip.column {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 0;
+  background: transparent;
+  border-top: none;
+}
+
+.strip.column .plates {
+  flex-wrap: wrap;
+}
+
+.strip.column .actions {
+  flex-wrap: wrap;
+  margin-left: 0;
+}
+
+.strip.column .name {
+  flex: 1;
+  min-width: 0;
 }
 
 .plates {
