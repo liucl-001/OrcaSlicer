@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <fstream>
 #include <future>
 #include <thread>
 #include <vector>
@@ -32,9 +33,11 @@
 #include <wx/event.h>
 
 #include "libslic3r/Config.hpp"
+#include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/PrintConfig.hpp"
 #include "slic3r/GUI/BackgroundSlicingProcess.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/PartPlate.hpp"
@@ -211,6 +214,9 @@ json SlicerService::call(const std::string &method, const json &params)
     if (method == "plate.list")          return plate_list(p);
     if (method == "plate.select")        return plate_select(p);
     if (method == "plate.add")           return plate_add(p);
+    if (method == "plate.remove")        return plate_remove(p);
+    if (method == "plate.duplicate")     return plate_duplicate(p);
+    if (method == "plate.rename")        return plate_rename(p);
     if (method == "plate.bed")           return plate_bed(p);
     if (method == "object.add_file")     return object_add_file(p);
     if (method == "object.remove")       return object_remove(p);
@@ -219,8 +225,13 @@ json SlicerService::call(const std::string &method, const json &params)
     if (method == "object.arrange")      return object_arrange(p);
     if (method == "object.info")         return object_info(p);
     if (method == "object.mesh")         return object_mesh(p);
+    if (method == "object.set_filament") return object_set_filament(p);
     if (method == "preset.list")         return preset_list(p);
     if (method == "preset.set")          return preset_set(p);
+    if (method == "preset.schema")       return preset_schema(p);
+    if (method == "printer.list")        return printer_list(p);
+    if (method == "filament.slots")      return filament_slots(p);
+    if (method == "filament.set")        return filament_set(p);
     if (method == "config.get")          return config_get(p);
     if (method == "config.set")          return config_set(p);
     if (method == "slice.start")         return slice_start(p);
@@ -231,6 +242,8 @@ json SlicerService::call(const std::string &method, const json &params)
     if (method == "overhang.preview")    return overhang_preview(p);
     if (method == "seam.preview")        return seam_preview(p);
     if (method == "layer.preview")       return layer_preview(p);
+    if (method == "toolpath.preview")    return toolpath_preview(p);
+    if (method == "gcode.thumbnail")     return gcode_thumbnail(p);
 
     throw RpcError(-32601, "unknown method: " + method);
 }
@@ -761,6 +774,13 @@ json SlicerService::config_get(const json &p)
     const std::string scope = p.value("scope", std::string("plate"));
     const int         id    = p.value("id", -1);
 
+    // Preset pages read a whole preset's config, not the plate's; keeping one entry
+    // point means a client does not have to know which of two calls to make.
+    if (scope == "preset") {
+        const std::string kind = p.value("kind", std::string("process"));
+        return run_on_main([this, kind, id]() { return this->config_get_preset(kind, id); });
+    }
+
     return run_on_main([scope, id]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
         if (scope == "plate") {
@@ -786,8 +806,10 @@ json SlicerService::config_set(const json &p)
     const std::string scope = p.value("scope", std::string("object"));
     const int         id    = p.value("id", -1);
     const json        patch = p.at("config");
+    const std::string preset_kind = p.value("kind", std::string("process"));
+    const int         preset_slot = p.value("slot", 1);
 
-    return run_on_main([scope, id, patch]() -> json {
+    return run_on_main([this, scope, id, patch, preset_kind, preset_slot]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
 
         auto apply = [&patch](auto &config) {
@@ -815,6 +837,32 @@ json SlicerService::config_set(const json &p)
             Slic3r::GUI::wxGetApp().load_current_presets();
             plater->update();
             return json{{"scope", "plate"}, {"applied", patch.size()}};
+        }
+        if (scope == "preset") {
+            // A settings page is a preset editor: the change belongs to the preset being
+            // edited, not to the plate. Printer options (bed, thumbnails, machine limits)
+            // only take effect when written to the printer preset, which is why the plate
+            // scope alone could not turn thumbnails on.
+            const std::string kind = preset_kind;
+            Slic3r::PresetBundle *bundle = require_presets();
+            if (kind == "process")
+                apply(bundle->prints.get_edited_preset().config);
+            else if (kind == "printer")
+                apply(bundle->printers.get_edited_preset().config);
+            else if (kind == "filament") {
+                const int slot = preset_slot;
+                if ((size_t) slot > bundle->filament_presets.size())
+                    throw RpcError(-32002, "slot " + std::to_string(slot) + " does not exist");
+                const std::string    &name   = bundle->filament_presets[(size_t) slot - 1];
+                Slic3r::Preset        *preset = bundle->filaments.find_preset(name);
+                if (preset == nullptr)
+                    throw RpcError(-32002, "unknown filament preset: " + name);
+                apply(preset->config);
+            } else
+                throw RpcError(-32602, "config.set kind must be process, printer or filament");
+            Slic3r::GUI::wxGetApp().load_current_presets();
+            plater->update();
+            return json{{"scope", "preset"}, {"kind", kind}, {"applied", patch.size()}};
         }
         throw RpcError(-32602, "unknown scope: " + scope);
     });
@@ -1276,6 +1324,555 @@ json SlicerService::overhang_preview(const json &p)
         }
         return json{{"angle", angle}, {"faces", std::move(faces)}};
     });
+}
+
+// -------------------------------------------------------------- multi-plate
+
+json SlicerService::plate_remove(const json &p)
+{
+    if (!p.contains("plate") || !p.at("plate").is_number_integer())
+        throw RpcError(-32602, "plate.remove needs 'plate' (1-based)");
+    const int plate = p.at("plate").get<int>();
+
+    return run_on_main([plate]() -> json {
+        Slic3r::GUI::Plater      *plater = require_plater();
+        Slic3r::GUI::PartPlateList &plates = plater->get_partplate_list();
+        if (plate < 1 || plate > plates.get_plate_count())
+            throw RpcError(-32002, "plate " + std::to_string(plate) + " does not exist, the document has " +
+                                       std::to_string(plates.get_plate_count()));
+        // The document cannot be without a plate: the GUI greys the same action out.
+        if (!plater->can_delete_plate())
+            throw RpcError(-32004, "the last plate of a document cannot be removed");
+        plater->delete_plate(plate - 1);
+        return json{{"plates", plates.get_plate_count()},
+                    {"current_plate", plates.get_curr_plate_index() + 1}};
+    });
+}
+
+json SlicerService::plate_duplicate(const json &p)
+{
+    if (!p.contains("plate") || !p.at("plate").is_number_integer())
+        throw RpcError(-32602, "plate.duplicate needs 'plate' (1-based)");
+    const int plate = p.at("plate").get<int>();
+
+    return run_on_main([plate]() -> json {
+        Slic3r::GUI::Plater      *plater = require_plater();
+        Slic3r::GUI::PartPlateList &plates = plater->get_partplate_list();
+        if (plate < 1 || plate > plates.get_plate_count())
+            throw RpcError(-32002, "plate " + std::to_string(plate) + " does not exist");
+        if (!plater->can_add_plate())
+            throw RpcError(-32004, "cannot add another plate to this document");
+        const int created = plater->duplicate_plate(plate - 1);
+        if (created < 0)
+            throw RpcError(-32004, "the plate was not duplicated");
+        return json{{"plate", created + 1},
+                    {"plates", plates.get_plate_count()},
+                    {"objects", (int) plater->model().objects.size()}};
+    });
+}
+
+json SlicerService::plate_rename(const json &p)
+{
+    if (!p.contains("plate") || !p.at("plate").is_number_integer())
+        throw RpcError(-32602, "plate.rename needs 'plate' (1-based)");
+    if (!p.contains("name") || !p.at("name").is_string())
+        throw RpcError(-32602, "plate.rename needs 'name'");
+    const int         plate = p.at("plate").get<int>();
+    const std::string name  = p.at("name").get<std::string>();
+
+    return run_on_main([plate, name]() -> json {
+        Slic3r::GUI::Plater      *plater = require_plater();
+        Slic3r::GUI::PartPlateList &plates = plater->get_partplate_list();
+        if (plate < 1 || plate > plates.get_plate_count())
+            throw RpcError(-32002, "plate " + std::to_string(plate) + " does not exist");
+        // rename_plate is the undoable path the GUI's own plate menu uses; setting
+        // the name straight on the PartPlate would skip the undo record.
+        plater->rename_plate(plate - 1, name);
+        return json{{"plate", plate}, {"name", name}};
+    });
+}
+
+// ------------------------------------------------------------- the machines
+
+json SlicerService::printer_list(const json &)
+{
+    return run_on_main([]() -> json {
+        Slic3r::PresetBundle *bundle = require_presets();
+
+        // A printer is described by what a person needs to tell two of them apart
+        // and what the plate view has to know: bed size, height, nozzles, model.
+        auto bed_size = [](const Slic3r::DynamicPrintConfig &config) -> std::pair<double, double> {
+            const Slic3r::ConfigOptionPoints *area = config.option<Slic3r::ConfigOptionPoints>("printable_area");
+            if (area == nullptr || area->values.empty())
+                return {0.0, 0.0};
+            double min_x = area->values.front().x(), max_x = min_x;
+            double min_y = area->values.front().y(), max_y = min_y;
+            for (const Slic3r::Vec2d &point : area->values) {
+                min_x = std::min(min_x, point.x());
+                max_x = std::max(max_x, point.x());
+                min_y = std::min(min_y, point.y());
+                max_y = std::max(max_y, point.y());
+            }
+            return {max_x - min_x, max_y - min_y};
+        };
+
+        const std::string selected = bundle->printers.get_selected_preset_name();
+        json              printers = json::array();
+        std::set<std::string> seen;
+        for (const Slic3r::Preset &preset : bundle->printers.get_presets()) {
+            if (!seen.insert(preset.name).second)
+                continue;
+            const Slic3r::DynamicPrintConfig &config = preset.config;
+
+            json nozzles = json::array();
+            if (const auto *diameters = config.option<Slic3r::ConfigOptionFloats>("nozzle_diameter"))
+                for (const double value : diameters->values)
+                    nozzles.push_back(value);
+
+            double height = 0.0;
+            if (const auto *option = config.option<Slic3r::ConfigOptionFloat>("printable_height"))
+                height = option->value;
+
+            std::string model;
+            if (const auto *option = config.option<Slic3r::ConfigOptionString>("printer_model"))
+                model = option->value;
+
+            const auto size = bed_size(config);
+            printers.push_back(json{
+                {"name", preset.name},
+                {"model", model},
+                {"source", preset.is_system ? "system" : "user"},
+                {"selected", preset.name == selected},
+                {"bed", json{size.first, size.second}},
+                {"printable_height", height},
+                {"nozzles", std::move(nozzles)},
+            });
+        }
+        return json{{"printers", std::move(printers)}, {"selected", selected}};
+    });
+}
+
+// ---------------------------------------------------------------- filaments
+
+namespace {
+
+// One slot is one extruder's filament: what the printer will actually load there.
+json slot_to_json(const Slic3r::Preset *preset, int index, const std::string &name)
+{
+    json slot{{"index", index}, {"name", name}};
+    if (preset == nullptr)
+        return slot;
+    const Slic3r::DynamicPrintConfig &config = preset->config;
+
+    auto first_string = [&config](const char *key) -> std::string {
+        if (const auto *option = config.option<Slic3r::ConfigOptionStrings>(key))
+            if (!option->values.empty())
+                return option->values.front();
+        return {};
+    };
+    auto first_int = [&config](const char *key) -> int {
+        if (const auto *option = config.option<Slic3r::ConfigOptionInts>(key))
+            if (!option->values.empty())
+                return option->values.front();
+        return 0;
+    };
+    auto first_float = [&config](const char *key) -> double {
+        if (const auto *option = config.option<Slic3r::ConfigOptionFloats>(key))
+            if (!option->values.empty())
+                return option->values.front();
+        return 0.0;
+    };
+
+    slot["type"]           = first_string("filament_type");
+    slot["colour"]         = first_string("filament_colour");
+    slot["nozzle_temp"]    = first_int("nozzle_temperature");
+    slot["bed_temp"]       = first_int("hot_plate_temp");
+    slot["density"]        = first_float("filament_density");
+    slot["cost"]           = first_float("filament_cost");
+    slot["spool_weight"]   = first_float("filament_spool_weight");
+    slot["source"]         = preset->is_system ? "system" : "user";
+    return slot;
+}
+
+json slots_of(Slic3r::PresetBundle &bundle)
+{
+    json slots = json::array();
+    for (size_t i = 0; i < bundle.filament_presets.size(); ++i) {
+        const std::string  &name   = bundle.filament_presets[i];
+        const Slic3r::Preset *preset = bundle.filaments.find_preset(name);
+        slots.push_back(slot_to_json(preset, (int) i + 1, name));
+    }
+    return slots;
+}
+
+} // namespace
+
+json SlicerService::filament_slots(const json &)
+{
+    return run_on_main([]() -> json {
+        Slic3r::PresetBundle *bundle = require_presets();
+        // The printer decides how many filaments the machine can hold; a plate with
+        // fewer slots than extruders is what makes a multi-colour print fail late.
+        size_t extruders = bundle->filament_presets.size();
+        json   slots     = slots_of(*bundle);
+
+        // A filament preset does not carry its colour: the colour is a property of the
+        // project (the spool loaded in the machine), kept in the plate config. Reading it
+        // there is what makes the slot list match the AMS picture on screen.
+        if (Slic3r::GUI::Plater *plater = Slic3r::GUI::wxGetApp().plater())
+            if (const Slic3r::DynamicPrintConfig *config = plater->config())
+                if (const auto *colours = config->option<Slic3r::ConfigOptionStrings>("filament_colour"))
+                    for (size_t i = 0; i < slots.size() && i < colours->values.size(); ++i)
+                        if (slots[i]["colour"].get<std::string>().empty())
+                            slots[i]["colour"] = colours->values[i];
+
+        json out{{"slots", std::move(slots)}, {"extruders", (int) extruders}};
+        if (const Slic3r::Preset *printer = &bundle->printers.get_selected_preset())
+            if (const auto *nozzles = printer->config.option<Slic3r::ConfigOptionFloats>("nozzle_diameter"))
+                out["nozzles"] = (int) nozzles->values.size();
+        return out;
+    });
+}
+
+json SlicerService::filament_set(const json &p)
+{
+    if (!p.contains("slot") || !p.at("slot").is_number_integer())
+        throw RpcError(-32602, "filament.set needs 'slot' (1-based)");
+    if (!p.contains("name") || !p.at("name").is_string())
+        throw RpcError(-32602, "filament.set needs 'name'");
+    const int         slot = p.at("slot").get<int>();
+    const std::string name = p.at("name").get<std::string>();
+
+    return run_on_main([slot, name]() -> json {
+        Slic3r::PresetBundle *bundle = require_presets();
+        if (bundle->filaments.find_preset(name) == nullptr)
+            throw RpcError(-32002, "unknown filament preset: " + name);
+        if (slot < 1 || (size_t) slot > bundle->filament_presets.size())
+            throw RpcError(-32002, "slot " + std::to_string(slot) + " does not exist, the machine has " +
+                                       std::to_string(bundle->filament_presets.size()));
+        bundle->filament_presets[(size_t) slot - 1] = name;
+        Slic3r::GUI::wxGetApp().load_current_presets();
+        return json{{"slots", slots_of(*bundle)}, {"extruders", (int) bundle->filament_presets.size()}};
+    });
+}
+
+json SlicerService::object_set_filament(const json &p)
+{
+    if (!p.contains("id") || !p.at("id").is_number_integer())
+        throw RpcError(-32602, "object.set_filament needs 'id'");
+    if (!p.contains("filament") || !p.at("filament").is_number_integer())
+        throw RpcError(-32602, "object.set_filament needs 'filament' (1-based extruder)");
+    const int id       = p.at("id").get<int>();
+    const int filament = p.at("filament").get<int>();
+    if (filament < 1)
+        throw RpcError(-32602, "object.set_filament needs a 1-based 'filament'");
+
+    return run_on_main([id, filament]() -> json {
+        Slic3r::GUI::Plater *plater = require_plater();
+        if (id < 0 || (size_t) id >= plater->model().objects.size())
+            throw RpcError(-32002, "object " + std::to_string(id) + " does not exist");
+        Slic3r::ModelObject *object = plater->model().objects[(size_t) id];
+
+        // Per-object filament is the object's own "extruder" override; the same
+        // key the GUI writes when a filament is picked for a selection.
+        Slic3r::ConfigSubstitutionContext ctxt{Slic3r::ForwardCompatibilitySubstitutionRule::Enable};
+        object->config.set_deserialize("extruder", std::to_string(filament), ctxt);
+        if (!ctxt.empty())
+            throw RpcError(-32005, "the object does not accept a filament override: " + ctxt.substitutions.front().old_value);
+        plater->update();
+
+        std::string stored;
+        if (const Slic3r::ConfigOption *option = object->config.option("extruder"))
+            stored = option->serialize();
+        return json{{"id", id}, {"filament", stored.empty() ? std::to_string(filament) : stored}};
+    });
+}
+
+// ------------------------------------------------------------------- schema
+
+namespace {
+
+// The GUI builds its settings pages from these definitions, so publishing them is
+// what lets a web panel show the same rows with the same labels, units and limits
+// instead of a hand-picked subset that drifts from PrintConfig.cpp.
+const char *option_type_name(Slic3r::ConfigOptionType type)
+{
+    switch (type) {
+    case Slic3r::coFloat: return "float";
+    case Slic3r::coFloats: return "floats";
+    case Slic3r::coInt: return "int";
+    case Slic3r::coInts: return "ints";
+    case Slic3r::coString: return "string";
+    case Slic3r::coStrings: return "strings";
+    case Slic3r::coPercent: return "percent";
+    case Slic3r::coPercents: return "percents";
+    case Slic3r::coFloatOrPercent: return "float_or_percent";
+    case Slic3r::coFloatsOrPercents: return "floats_or_percents";
+    case Slic3r::coPoint: return "point";
+    case Slic3r::coPoints: return "points";
+    case Slic3r::coPoint3: return "point3";
+    case Slic3r::coBool: return "bool";
+    case Slic3r::coBools: return "bools";
+    case Slic3r::coEnum: return "enum";
+    case Slic3r::coEnums: return "enums";
+    default: return "other";
+    }
+}
+
+} // namespace
+
+json SlicerService::preset_schema(const json &p)
+{
+    const std::string kind = p.value("kind", std::string("process"));
+
+    const std::vector<std::string> *keys = nullptr;
+    if (kind == "process")
+        keys = &Slic3r::Preset::print_options();
+    else if (kind == "filament")
+        keys = &Slic3r::Preset::filament_options();
+    else if (kind == "printer")
+        keys = &Slic3r::Preset::printer_options();
+    else
+        throw RpcError(-32602, "preset.schema kind must be process, filament or printer");
+
+    const Slic3r::PrintConfigDef &definitions = Slic3r::print_config_def;
+
+    json options = json::array();
+    for (const std::string &key : *keys) {
+        const Slic3r::ConfigOptionDef *definition = definitions.get(key);
+        if (definition == nullptr)
+            continue;
+        json option{
+            {"key", key},
+            {"label", definition->label.empty() ? key : definition->label},
+            {"tooltip", definition->tooltip},
+            {"category", definition->category},
+            {"sidetext", definition->sidetext},
+            {"type", option_type_name(definition->type)},
+            {"mode", (int) definition->mode},
+            {"readonly", definition->readonly},
+            {"min", definition->min},
+            {"max", definition->max},
+        };
+        if (!definition->full_label.empty())
+            option["full_label"] = definition->full_label;
+        if (definition->default_value)
+            option["default"] = definition->default_value->serialize();
+        if (!definition->enum_values.empty()) {
+            option["enum_values"] = definition->enum_values;
+            option["enum_labels"] = definition->enum_labels;
+        }
+        if (!definition->ratio_over.empty())
+            option["ratio_over"] = definition->ratio_over;
+        options.push_back(std::move(option));
+    }
+    return json{{"kind", kind}, {"count", (int) options.size()}, {"options", std::move(options)}};
+}
+
+json SlicerService::config_get_preset(const std::string &kind, int index)
+{
+    Slic3r::PresetBundle *bundle = require_presets();
+
+    if (kind == "process") {
+        const Slic3r::Preset &preset = bundle->prints.get_edited_preset();
+        return json{{"kind", kind}, {"name", preset.name}, {"config", config_to_json(preset.config)}};
+    }
+    if (kind == "printer") {
+        const Slic3r::Preset &preset = bundle->printers.get_edited_preset();
+        return json{{"kind", kind}, {"name", preset.name}, {"config", config_to_json(preset.config)}};
+    }
+    if (kind == "filament") {
+        // Filament settings are per slot: slot N is the preset the Nth extruder loads.
+        const int slot = index > 0 ? index : 1;
+        if ((size_t) slot > bundle->filament_presets.size())
+            throw RpcError(-32002, "slot " + std::to_string(slot) + " does not exist");
+        const std::string    &name   = bundle->filament_presets[(size_t) slot - 1];
+        const Slic3r::Preset *preset = bundle->filaments.find_preset(name);
+        if (preset == nullptr)
+            throw RpcError(-32002, "unknown filament preset: " + name);
+        return json{{"kind", kind}, {"name", name}, {"slot", slot}, {"config", config_to_json(preset->config)}};
+    }
+    throw RpcError(-32602, "config.get kind must be process, filament or printer");
+}
+
+// --------------------------------------------------------- toolpath preview
+//
+// layer.preview answers "what is on this layer". This one answers "which feature is
+// that line": every segment is grouped by its extrusion role, the same split the
+// GUI legend uses, so the web preview can colour and toggle features instead of
+// drawing one blue mass.
+
+namespace {
+
+const char *role_name(Slic3r::ExtrusionRole role)
+{
+    switch (role) {
+    case Slic3r::erPerimeter: return "perimeter";
+    case Slic3r::erExternalPerimeter: return "external_perimeter";
+    case Slic3r::erOverhangPerimeter: return "overhang_perimeter";
+    case Slic3r::erInternalInfill: return "internal_infill";
+    case Slic3r::erSolidInfill: return "solid_infill";
+    case Slic3r::erTopSolidInfill: return "top_solid_infill";
+    case Slic3r::erBottomSurface: return "bottom_surface";
+    case Slic3r::erIroning: return "ironing";
+    case Slic3r::erBridgeInfill: return "bridge_infill";
+    case Slic3r::erInternalBridgeInfill: return "internal_bridge_infill";
+    case Slic3r::erGapFill: return "gap_fill";
+    case Slic3r::erSkirt: return "skirt";
+    case Slic3r::erBrim: return "brim";
+    case Slic3r::erSupportMaterial: return "support_material";
+    case Slic3r::erSupportMaterialInterface: return "support_material_interface";
+    case Slic3r::erSupportTransition: return "support_transition";
+    case Slic3r::erWipeTower: return "wipe_tower";
+    case Slic3r::erCustom: return "custom";
+    case Slic3r::erMixed: return "mixed";
+    default: return "none";
+    }
+}
+
+} // namespace
+
+json SlicerService::toolpath_preview(const json &p)
+{
+    (void) p;
+    const std::shared_ptr<const Slic3r::GCodeProcessorResult> result = gcode_result();
+
+    std::map<unsigned, std::vector<const Slic3r::GCodeProcessorResult::MoveVertex *>> by_layer;
+    for (const Slic3r::GCodeProcessorResult::MoveVertex &move : result->moves)
+        if (move.type == Slic3r::EMoveType::Extrude)
+            by_layer[move.layer_id].push_back(&move);
+    if (by_layer.empty())
+        throw RpcError(-32007, "the last G-code has no extrusion to preview");
+
+    std::set<int>       roles_seen;
+    json                layers = json::array();
+    int                 index  = 0;
+    for (const auto &[layer_id, moves] : by_layer) {
+        // Role -> flat segments for this layer. Segments rather than points, so the
+        // viewport never has to remember a previous position per role.
+        std::map<int, json> segments;
+        double              z          = 0.0;
+        bool                has_previous = false;
+        double              px = 0.0, py = 0.0;
+        for (const Slic3r::GCodeProcessorResult::MoveVertex *move : moves) {
+            if (z == 0.0)
+                z = move->print_z > 0.0f ? (double) move->print_z : (double) move->position.z();
+            const double x = std::round(move->position.x() * 1000.0) / 1000.0;
+            const double y = std::round(move->position.y() * 1000.0) / 1000.0;
+            const int    role = (int) move->extrusion_role;
+            roles_seen.insert(role);
+            json &bucket = segments.count(role) != 0 ? segments.at(role) : (segments[role] = json::array());
+            if (has_previous) {
+                bucket.push_back(px);
+                bucket.push_back(py);
+                bucket.push_back(x);
+                bucket.push_back(y);
+            }
+            has_previous = true;
+            px           = x;
+            py           = y;
+        }
+        json roles = json::object();
+        for (auto &[role, flat] : segments)
+            roles[std::to_string(role)] = std::move(flat);
+        layers.push_back(json{{"index", index++}, {"layer_id", layer_id}, {"z", z}, {"roles", std::move(roles)}});
+    }
+
+    json roles = json::array();
+    for (const int role : roles_seen)
+        roles.push_back(json{{"id", role}, {"name", role_name((Slic3r::ExtrusionRole) role)}});
+
+    // Count first: reading layers.size() after the move below would report 0.
+    const int layer_count = (int) layers.size();
+    return json{{"layers", std::move(layers)},
+                {"layer_count", layer_count},
+                {"roles", std::move(roles)}};
+}
+
+// ------------------------------------------------------- thumbnail in G-code
+//
+// The slicer writes the plate picture into the G-code as a base64 PNG block, which
+// is what a printer's screen shows before a print. Reading it back means the web
+// panel shows the very image the printer will, not a second render that could
+// disagree with it.
+
+json SlicerService::gcode_thumbnail(const json &p)
+{
+    std::string path = p.value("path", std::string());
+    if (path.empty()) {
+        std::lock_guard<std::mutex> lock(m_gcode_mutex);
+        path = m_last_gcode;
+    }
+    if (path.empty())
+        throw RpcError(-32004, "nothing has been sliced yet: call slice.start first");
+    if (!fs::exists(path))
+        throw RpcError(-32007, "the G-code of the last job is gone: " + path);
+
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        throw RpcError(-32007, "cannot open the G-code: " + path);
+
+    bool        inside     = false;
+    bool        collecting = false;
+    bool        found      = false;
+    int         width = 0, height = 0;
+    size_t      declared   = 0;
+    std::string encoded;
+    std::string line;
+    while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (!inside) {
+            // Any of the formats the slicer can emit is announced by this marker.
+            if (line.find("THUMBNAIL_BLOCK_START") != std::string::npos)
+                inside = true;
+            continue;
+        }
+        if (!collecting) {
+            // "; thumbnail begin 300x300 12345"
+            const size_t tag = line.find(" begin ");
+            if (tag != std::string::npos) {
+                const size_t x = line.find('x', tag);
+                if (x != std::string::npos) {
+                    const size_t space = line.find(' ', x);
+                    try {
+                        width    = std::stoi(line.substr(tag + 7, x - (tag + 7)));
+                        height   = std::stoi(line.substr(x + 1, space - (x + 1)));
+                        declared = (size_t) std::stoull(line.substr(space + 1));
+                    } catch (const std::exception &) {
+                        width = height = 0;
+                        declared       = 0;
+                    }
+                    collecting = true;
+                }
+            } else if (line.find("THUMBNAIL_BLOCK_END") != std::string::npos) {
+                inside = false;
+            }
+            continue;
+        }
+        if (line.find(" end") != std::string::npos && line.rfind(";", 0) == 0 && line.size() < 40) {
+            found = true;
+            break;
+        }
+        // Body lines look like "; <base64>"; the prefix is part of the comment.
+        if (line.rfind("; ", 0) == 0)
+            encoded += line.substr(2);
+        else if (line.rfind(";", 0) == 0)
+            encoded += line.substr(1);
+    }
+
+    if (!found || encoded.empty())
+        return json{{"path", path},
+                    {"found", false},
+                    {"reason", "the G-code carries no thumbnail block; the printer profile's 'thumbnails' option is empty"}};
+
+    return json{{"path", path},
+                {"found", true},
+                {"width", width},
+                {"height", height},
+                {"declared_bytes", declared},
+                {"mime", "image/png"},
+                {"base64", std::move(encoded)}};
 }
 
 } // namespace slic3rw

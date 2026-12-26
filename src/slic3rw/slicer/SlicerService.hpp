@@ -73,6 +73,9 @@ private:
     nlohmann::json plate_list(const nlohmann::json &p);
     nlohmann::json plate_select(const nlohmann::json &p);
     nlohmann::json plate_add(const nlohmann::json &p);
+    nlohmann::json plate_remove(const nlohmann::json &p);
+    nlohmann::json plate_duplicate(const nlohmann::json &p);
+    nlohmann::json plate_rename(const nlohmann::json &p);
     nlohmann::json plate_bed(const nlohmann::json &p);
     nlohmann::json object_add_file(const nlohmann::json &p);
     nlohmann::json object_remove(const nlohmann::json &p);
@@ -83,8 +86,14 @@ private:
     nlohmann::json object_mesh(const nlohmann::json &p);
     nlohmann::json preset_list(const nlohmann::json &p);
     nlohmann::json preset_set(const nlohmann::json &p);
+    nlohmann::json preset_schema(const nlohmann::json &p);
     nlohmann::json config_get(const nlohmann::json &p);
+    nlohmann::json config_get_preset(const std::string &kind, int index);
     nlohmann::json config_set(const nlohmann::json &p);
+    nlohmann::json printer_list(const nlohmann::json &p);
+    nlohmann::json filament_slots(const nlohmann::json &p);
+    nlohmann::json filament_set(const nlohmann::json &p);
+    nlohmann::json object_set_filament(const nlohmann::json &p);
     nlohmann::json slice_start(const nlohmann::json &p);
     nlohmann::json job_status(const nlohmann::json &p);
     nlohmann::json job_cancel(const nlohmann::json &p);
@@ -96,6 +105,10 @@ private:
     nlohmann::json overhang_preview(const nlohmann::json &p);
     nlohmann::json seam_preview(const nlohmann::json &p);
     nlohmann::json layer_preview(const nlohmann::json &p);
+    nlohmann::json toolpath_preview(const nlohmann::json &p);
+
+    // The picture the slicer embedded in the G-code, read back out of it.
+    nlohmann::json gcode_thumbnail(const nlohmann::json &p);
 
     // Parses (or returns the cached) result for the last G-code this service
     // produced. Throws when nothing has been sliced yet.
