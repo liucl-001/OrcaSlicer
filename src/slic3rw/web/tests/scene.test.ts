@@ -12,6 +12,7 @@ import {
   bedOutline,
   bedPlate,
   frameBox,
+  gridLines,
   layerPaths,
   meshGeometry,
   overhangGeometry,
@@ -65,6 +66,27 @@ describe('bedPlate', () => {
   it('stays in the XY plane, where the scene up axis is', () => {
     const normal = bedPlate(bed).getAttribute('normal')
     for (let i = 0; i < normal.count; i++) expect(normal.getZ(i)).toBeCloseTo(1)
+  })
+})
+
+describe('gridLines', () => {
+  it('stays inside the bed footprint instead of spreading under the plate', () => {
+    const values = gridLines(400, 200, 10)
+    // 41 columns of lines and 21 rows, two endpoints each, three floats per endpoint.
+    expect(values.length).toBe((41 * 2 + 21 * 2) * 3)
+    const xs = Array.from({ length: values.length / 3 }, (_, i) => values[i * 3])
+    const ys = Array.from({ length: values.length / 3 }, (_, i) => values[i * 3 + 1])
+    expect(Math.min(...xs)).toBe(0)
+    expect(Math.max(...xs)).toBe(400)
+    expect(Math.max(...ys)).toBe(200)
+    for (let i = 0; i < values.length / 3; i++) expect(values[i * 3 + 2]).toBe(0)
+  })
+
+  it('keeps a whole number of cells when the step does not divide the bed', () => {
+    const values = gridLines(205, 205, 10)
+    // 205/10 rounds to 21 cells, so 22 lines each way, and the last line lands on the edge.
+    expect(values.length / 3 / 2).toBe(22 + 22)
+    expect(values[(values.length / 3 - 1) * 3 + 1]).toBe(205)
   })
 })
 

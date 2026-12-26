@@ -138,6 +138,27 @@ export function supportGeometry(volume: SupportVolume): THREE.BufferGeometry {
   return geometry
 }
 
+/** Floor grid, one line every `step` mm **inside the bed footprint**. The wx app paints this grid on
+ *  the bed itself, so drawing it over a larger area put a second, bigger plane under the plate and
+ *  the plate looked like it was floating above a carpet. The lines are built by hand instead of with
+ *  GridHelper, which is square and cannot hug a rectangular bed. */
+export function gridLines(width: number, depth: number, step = 10): Float32Array {
+  const values: number[] = []
+  const columns = Math.max(1, Math.round(width / step))
+  const rows = Math.max(1, Math.round(depth / step))
+  const dx = width / columns
+  const dy = depth / rows
+  for (let i = 0; i <= columns; i++) {
+    const x = i * dx
+    values.push(x, 0, 0, x, depth, 0)
+  }
+  for (let j = 0; j <= rows; j++) {
+    const y = j * dy
+    values.push(0, y, 0, width, y, 0)
+  }
+  return new Float32Array(values)
+}
+
 export function unionBox(boxes: BBox[]): BBox | null {
   if (boxes.length === 0) return null
   const min: [number, number, number] = [Infinity, Infinity, Infinity]

@@ -13,6 +13,7 @@ import {
   bedOutline,
   bedPlate,
   frameBox,
+  gridLines,
   layerPaths,
   meshGeometry,
   overhangGeometry,
@@ -100,17 +101,18 @@ function disposeGroup(group: THREE.Group) {
   }
 }
 
-/** The floor is centred on the plate and only a bit larger than it, so the grid reads as the floor
- *  the plate sits on rather than as a second, competing coordinate system off to one side. */
+/** The grid belongs to the bed, not to the room: the wx app paints it on the bed surface, so it is
+ *  clamped to the bed footprint and sits a hair above the plate instead of spreading underneath it
+ *  (a bigger plane below reads as a second floor and makes the plate look like it floats). */
 function buildGrid(bed: BedInfo | null) {
   disposeGroup(gridGroup)
   const width = bed ? bed.shape.reduce((m, p) => Math.max(m, p[0]), 0) : 200
   const depth = bed ? bed.shape.reduce((m, p) => Math.max(m, p[1]), 0) : 200
-  const span = Math.max(width, depth) * 1.8
-  const grid = new THREE.GridHelper(span, Math.round(span / 10), 0x353b45, 0x20242b)
-  grid.rotation.x = Math.PI / 2
-  grid.position.set(width / 2, depth / 2, -0.4)
-  gridGroup.add(grid)
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(gridLines(width, depth), 3))
+  gridGroup.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: 0x566276 })))
+  // Between the plate (-0.2) and the outline (0): visible on the plate, hidden by nothing.
+  gridGroup.position.z = -0.1
 }
 
 function buildBed(bed: BedInfo | null) {
@@ -352,3 +354,4 @@ defineExpose({ fit })
   height: 100% !important;
 }
 </style>
+
