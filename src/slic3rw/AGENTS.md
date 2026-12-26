@@ -132,6 +132,11 @@ On the studio side every write goes through `shadowCall()` so the page knows whi
 own. Do not call `client.call` directly for anything that mutates state, or the page will treat its
 own change as another window's and reload under the user's cursor.
 
+A foreign revision reloads the whole window — presets, machine and slots, settings, document — not
+just the page in front. One write can change the machine name in the top bar, the bed, the spools and
+the process at once, so refreshing one page leaves the rest of the window describing a state the
+service no longer has.
+
 A message reaches the user only through `web/src/lib/notifications.ts` (`toast` / `openDialog`); a
 component never renders its own banner, alert or inline error strip. The service may raise one too,
 with the `notice` event carrying a `key` and `params` so the shell renders it in the current

@@ -179,11 +179,12 @@ export function useWorkbench() {
     shadow.value = next
     knownRev.value = Math.max(knownRev.value, next.rev)
     if (known) return
-    // Someone else moved a parameter this page shows, so both the panels and the document view are
-    // reloaded — not just the settings rows: a switch of machine changes the plate, the slots and the
-    // process in one go.
-    if (page.value === 'printer' || page.value === 'filament') await refreshMachine()
-    else await loadSettings(schemaKind.value)
+    // Someone else moved a parameter this page shows. Everything that reads the shadow is reloaded,
+    // not just the page in front: a machine switch changes the top bar's names, the plate, the slots
+    // and the process at once, and reloading only the visible page leaves the rest of the window
+    // describing a state the service no longer has.
+    await refreshPresets()
+    await refreshMachine()
     await refreshDocument()
     note(t('log.shadowRemote', { rev: next.rev }))
     noticeInfo(t('notice.shadowRemote', { rev: next.rev }))
