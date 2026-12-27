@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <cstdlib>
 #include <cstdio>
 #include <fstream>
@@ -58,6 +59,15 @@ namespace fs = boost::filesystem;
 using nlohmann::json;
 
 namespace slic3rw {
+
+/** A request path, decoded from the UTF-8 that JSON carries, and the reverse for paths handed back
+ *  out. Declared here because the document and object handlers are the first users; the definitions
+ *  sit with the other path helpers further down. */
+static fs::path    path_from_utf8(const std::string &text);
+static std::string utf8_from_path(const fs::path &path);
+/** The path the slicer is given for a request path: the same file, or an ASCII-root copy of it. */
+static fs::path    stage_model_for_slicer(const fs::path &source);
+static fs::path    ascii_staging_root();
 
 namespace {
 
@@ -301,7 +311,7 @@ json SlicerService::document_open(const json &p)
     if (!p.contains("path") || !p.at("path").is_string())
         throw RpcError(-32602, "document.open needs 'path'");
     const std::string path = p.at("path").get<std::string>();
-    if (!fs::exists(path))
+    if (!fs::exists(path_from_utf8(path)))
         throw RpcError(-32602, "no such file: " + path);
 
     const bool replace = p.value("replace", true);
@@ -310,7 +320,7 @@ json SlicerService::document_open(const json &p)
         Slic3r::GUI::Plater *plater = require_plater();
         if (replace)
             plater->new_project(true, true);
-        const std::vector<fs::path> files{fs::path(path)};
+        const std::vector<fs::path> files{stage_model_for_slicer(path_from_utf8(path))};
         const std::vector<size_t>   plates = plater->load_files(files);
         if (replace) {
             // A project carries its own printer, process and filament presets: the shadow belongs to
@@ -341,11 +351,29 @@ json SlicerService::document_save(const json &p)
 
     return run_on_main([path]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
-        const fs::path      target(path);
-        if (!target.parent_path().empty())
-            fs::create_directories(target.parent_path());
-        if (plater->export_3mf(target) != 0)
+        // A save destination is a request path too: the project has to land in a folder the user
+        // named in their own language. The writer opens the file the same narrow way the loader does,
+        // so a non-ASCII destination is written through the staging root and then moved into place.
+        const fs::path     target = path_from_utf8(path);
+        const std::wstring wide   = target.wstring();
+        const bool plain = std::none_of(wide.begin(), wide.end(), [](wchar_t c) { return c > 0x7f; });
+        fs::path write_to = target;
+        const fs::path root = plain ? fs::path() : ascii_staging_root();
+        if (!root.empty())
+            write_to = root / path_from_utf8("project.3mf");
+        if (!write_to.parent_path().empty())
+            fs::create_directories(write_to.parent_path());
+        if (plater->export_3mf(write_to) != 0)
             throw RpcError(-32003, "cannot write the project: " + path);
+        if (write_to != target) {
+            boost::system::error_code ec;
+            if (!target.parent_path().empty())
+                fs::create_directories(target.parent_path(), ec);
+            fs::copy_file(write_to, target, fs::copy_options::overwrite_existing, ec);
+            if (ec)
+                throw RpcError(-32003, "cannot write the project: " + path);
+            fs::remove(write_to, ec);
+        }
         return json{{"path", path}, {"size", fs::file_size(target)}};
     });
 }
@@ -451,7 +479,7 @@ json SlicerService::object_add_file(const json &p)
     if (!p.contains("path") || !p.at("path").is_string())
         throw RpcError(-32602, "object.add_file needs 'path'");
     const std::string path = p.at("path").get<std::string>();
-    if (!fs::exists(path))
+    if (!fs::exists(path_from_utf8(path)))
         throw RpcError(-32602, "no such file: " + path);
 
     return run_on_main([this, path]() -> json {
@@ -461,7 +489,7 @@ json SlicerService::object_add_file(const json &p)
             m_document_settled = true;
         }
         const size_t before = plater->model().objects.size();
-        const std::vector<fs::path> files{fs::path(path)};
+        const std::vector<fs::path> files{stage_model_for_slicer(path_from_utf8(path))};
         const std::vector<size_t>   plates = plater->load_files(files);
         json ids = json::array();
         for (size_t i = 0; i < plater->model().objects.size(); ++i)
@@ -662,8 +690,115 @@ json SlicerService::object_info(const json &p)
 
 // ------------------------------------------------------------------ preset
 
-static std::string bed_texture_path(const Slic3r::Preset &printer);
+/** A path that arrived over RPC, decoded properly. JSON carries UTF-8, but a boost::filesystem::path
+ *  built from a narrow string on Windows decodes it with the ANSI code page instead — so a model in
+ *  "C:\Users\张三\Desktop\零件.stl" becomes a path that does not exist, and the import fails with
+ *  "no such file" while the file is plainly there. Every request path goes through here. */
+static fs::path path_from_utf8(const std::string &text)
+{
+    if (text.empty())
+        return fs::path();
+    const int length = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), int(text.size()), nullptr, 0);
+    if (length <= 0)
+        return fs::path(text);
+    std::wstring wide(size_t(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), int(text.size()), wide.data(), length);
+    return fs::path(wide);
+}
 
+/** The reverse: a path as UTF-8, which is what this service speaks. */
+static std::string utf8_from_path(const fs::path &path)
+{
+    const std::wstring wide = path.wstring();
+    if (wide.empty())
+        return {};
+    const int length = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), int(wide.size()), nullptr, 0, nullptr, nullptr);
+    if (length <= 0)
+        return {};
+    std::string text(size_t(length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), int(wide.size()), text.data(), length, nullptr, nullptr);
+    return text;
+}
+
+/** The root a model is copied into before the slicer sees it.
+ *
+ *  Decoding the request path is not enough: the slicer itself opens the file through the ANSI code
+ *  page in places, so anything under a folder whose name is not ASCII fails half way through the
+ *  load — with an error about a string, not about the file. A copy under an all-ASCII root removes
+ *  that whole class of failure without touching how the slicer works. Chosen once; empty when no
+ *  ASCII root can be written, in which case the original path is used unchanged. */
+static fs::path ascii_staging_root()
+{
+    static const fs::path root = [] {
+        std::vector<fs::path> candidates;
+        wchar_t program_data[MAX_PATH] = {};
+        if (GetEnvironmentVariableW(L"ProgramData", program_data, MAX_PATH))
+            candidates.emplace_back(fs::path(program_data) / L"slic3rw-stage");
+        candidates.emplace_back(fs::path(L"C:\\slic3rw-stage"));
+        for (const fs::path &candidate : candidates) {
+            const std::wstring wide = candidate.wstring();
+            bool ascii = std::none_of(wide.begin(), wide.end(), [](wchar_t c) { return c > 0x7f; });
+            if (!ascii)
+                continue;
+            boost::system::error_code ec;
+            fs::create_directories(candidate, ec);
+            if (!fs::is_directory(candidate, ec))
+                continue;
+            // A copy only has to outlive the load that reads it, so the copies of an earlier run are
+            // dropped here. An hour of grace keeps a second instance's in-flight copy alive.
+            const std::string own = std::to_string(GetCurrentProcessId());
+            const std::time_t now = std::time(nullptr);
+            for (fs::directory_iterator it(candidate, ec), end; !ec && it != end; it.increment(ec)) {
+                const fs::path entry = it->path();
+                if (entry.filename().string() == own)
+                    continue;
+                boost::system::error_code inner;
+                const std::time_t written = fs::last_write_time(entry, inner);
+                if (!inner && now - written > 3600)
+                    fs::remove_all(entry, inner);
+            }
+            const fs::path mine = candidate / own;
+            boost::system::error_code made;
+            fs::create_directories(mine, made);
+            return mine;
+        }
+        return fs::path();
+    }();
+    return root;
+}
+
+/** The path handed to the slicer for `source`: the same file when its path is already ASCII, a copy
+ *  under the staging root otherwise. The copy keeps the original file name, because the slicer names
+ *  the imported object after it — a hashed name would show up in the object list. */
+static fs::path stage_model_for_slicer(const fs::path &source)
+{
+    const std::wstring wide = source.wstring();
+    const bool ascii = std::none_of(wide.begin(), wide.end(), [](wchar_t c) { return c > 0x7f; });
+    if (ascii)
+        return source;
+
+    const fs::path root = ascii_staging_root();
+    if (root.empty())
+        return source;
+
+    const std::string name = utf8_from_path(source.filename());
+    bool printable = !name.empty() && std::none_of(name.begin(), name.end(), [](unsigned char c) { return c >= 0x80; });
+    std::string leaf = printable ? name : [&] {
+        unsigned long long hash = 1469598103934665603ull;
+        for (wchar_t c : wide)
+            hash = (hash ^ (unsigned long long) c) * 1099511628211ull;
+        return "model-" + std::to_string(hash) + utf8_from_path(source.extension());
+    }();
+
+    boost::system::error_code ec;
+    const fs::path target = root / path_from_utf8(leaf);
+    fs::copy_file(source, target, fs::copy_options::overwrite_existing, ec);
+    if (ec)
+        return source;
+    return target;
+}
+
+static std::string bed_texture_path(const Slic3r::Preset &printer);
 json SlicerService::plate_bed(const json &p)
 {
     const int wanted = p.value("plate", 0);
@@ -1388,7 +1523,23 @@ void SlicerService::run_job(std::string job_id, std::vector<int> plates, std::st
             std::string base = name;
             if (base.size() >= 6 && base.compare(base.size() - 6, 6, ".gcode") == 0)
                 base.resize(base.size() - 6);
-            const std::string output = (fs::path(dir) / (base + (plates.size() > 1 ? "-" + std::to_string(plate) : "") + ".gcode")).string();
+            // The export directory is a request path too: without the UTF-8 decode an export into a
+            // Chinese folder writes nowhere. Everything between here and the move below — the writer,
+            // the G-code parser, the thumbnail block — works on one path, and the slicer reaches the
+            // file through the ANSI code page in several of those steps. So a non-ASCII destination is
+            // written through the ASCII staging root and moved into place at the end, rather than
+            // trusting each of those steps to handle the encoding.
+            const fs::path wanted_output =
+                path_from_utf8(dir) / path_from_utf8(base + (plates.size() > 1 ? "-" + std::to_string(plate) : "") + ".gcode");
+            fs::path actual_output = wanted_output;
+            {
+                const std::wstring wide = wanted_output.wstring();
+                const bool plain = std::none_of(wide.begin(), wide.end(), [](wchar_t c) { return c > 0x7f; });
+                const fs::path root = plain ? fs::path() : ascii_staging_root();
+                if (!root.empty())
+                    actual_output = root / wanted_output.filename();
+            }
+            const std::string output = utf8_from_path(actual_output);
 
             // Selecting the plate comes first: the object list the export reads is per plate, so
             // checking for objects before switching would look at the plate that happened to be
@@ -1486,7 +1637,7 @@ void SlicerService::run_job(std::string job_id, std::vector<int> plates, std::st
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
             }
 
-            if (!fs::exists(output))
+            if (!fs::exists(path_from_utf8(output)))
                 throw RpcError(-32007, "the export finished but no G-code was written to " + output);
 
             // The preview picture a firmware shows comes from a THUMBNAIL block inside the file. The wx
@@ -1500,7 +1651,21 @@ void SlicerService::run_job(std::string job_id, std::vector<int> plates, std::st
                     job_trace("thumbnail block not written");
             }
 
-            files.push_back(json{{"plate", plate}, {"path", output}, {"size", fs::file_size(output)}});
+            // The file was written under the staging root when the destination is not ASCII; put it
+            // where the caller asked for it now that nothing else has to open it.
+            if (actual_output != wanted_output) {
+                boost::system::error_code ec;
+                if (!wanted_output.parent_path().empty())
+                    fs::create_directories(wanted_output.parent_path(), ec);
+                fs::copy_file(actual_output, wanted_output, fs::copy_options::overwrite_existing, ec);
+                if (ec)
+                    throw RpcError(-32007, "cannot move the G-code to " + utf8_from_path(wanted_output) + ": " + ec.message());
+                fs::remove(actual_output, ec);
+            }
+
+            files.push_back(json{{"plate", plate},
+                                 {"path", utf8_from_path(wanted_output)},
+                                 {"size", fs::file_size(wanted_output)}});
         }
 
         // Every requested plate was empty: that is a failure the caller has to hear about, not a job
@@ -1591,12 +1756,14 @@ std::shared_ptr<const Slic3r::GCodeProcessorResult> SlicerService::gcode_result(
     }
     if (path.empty())
         throw RpcError(-32004, "nothing has been sliced yet: call slice.start first");
-    if (!fs::exists(path))
+    if (!fs::exists(path_from_utf8(path)))
         throw RpcError(-32007, "the G-code of the last job is gone: " + path);
 
     auto parsed = std::make_shared<Slic3r::GCodeProcessorResult>();
     Slic3r::GCodeProcessor processor;
-    processor.process_file(path);
+    // The parser is handed a narrow path as well, so a G-code file under a non-ASCII folder is read
+    // through the same staging copy the import uses rather than failing on the encoding.
+    processor.process_file(utf8_from_path(stage_model_for_slicer(path_from_utf8(path))));
     *parsed = processor.get_result();
 
     {
@@ -2413,7 +2580,7 @@ json SlicerService::gcode_current(const json &)
         std::lock_guard<std::mutex> lock(m_gcode_mutex);
         path = m_last_gcode;
     }
-    return json{{"path", path}, {"exists", !path.empty() && fs::exists(path)}};
+    return json{{"path", path}, {"exists", !path.empty() && fs::exists(path_from_utf8(path))}};
 }
 
 // ------------------------------------------------------- thumbnail in G-code
@@ -2432,10 +2599,11 @@ json SlicerService::gcode_thumbnail(const json &p)
     }
     if (path.empty())
         throw RpcError(-32004, "nothing has been sliced yet: call slice.start first");
-    if (!fs::exists(path))
+    if (!fs::exists(path_from_utf8(path)))
         throw RpcError(-32007, "the G-code of the last job is gone: " + path);
 
-    std::ifstream file(path, std::ios::binary);
+    // The G-code path is UTF-8; a Windows path or stream opened on the narrow string reads it as ANSI.
+    std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
     if (!file)
         throw RpcError(-32007, "cannot open the G-code: " + path);
 

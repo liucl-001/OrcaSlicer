@@ -308,7 +308,12 @@ bool write_gcode_thumbnails(const std::string                         &path,
     if (!wrote_any)
         return true;
 
-    std::ifstream in(path, std::ios::binary);
+    // `path` arrives as UTF-8 (that is what the service speaks). An fstream opened on the narrow
+    // string would decode it with the ANSI code page and fail for any non-ASCII directory, and on
+    // Windows a path built from a narrow string is decoded the same way — so it is u8path.
+    const std::filesystem::path file_path = std::filesystem::u8path(path);
+
+    std::ifstream in(file_path, std::ios::binary);
     if (!in)
         return false;
     std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -328,7 +333,7 @@ bool write_gcode_thumbnails(const std::string                         &path,
     out += head;
     out += body;
 
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    std::ofstream file(file_path, std::ios::binary | std::ios::trunc);
     if (!file)
         return false;
     file.write(out.data(), (std::streamsize) out.size());

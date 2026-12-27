@@ -122,9 +122,17 @@ struct RpcServer::Impl
         return true;
     }
 
+    // A failure inside the slicer often quotes a Windows error string or a path in the local code
+    // page. Serialising that throws ("invalid UTF-8 byte"), which would replace the real reason with
+    // a serialisation error, so bad bytes are replaced instead of rejected.
+    static std::string dump_json(const json &value)
+    {
+        return value.dump(-1, ' ', false, json::error_handler_t::replace);
+    }
+
     void emit(const std::string &event, const json &data)
     {
-        const std::string frame = "event: " + event + "\ndata: " + data.dump() + "\n\n";
+        const std::string frame = "event: " + event + "\ndata: " + dump_json(data) + "\n\n";
         std::lock_guard<std::mutex> lock(channels_mutex);
         for (auto &entry : channels)
             entry.second->push(frame);
@@ -134,7 +142,7 @@ struct RpcServer::Impl
     {
         http::response<http::string_body> res{status, version};
         res.set(http::field::content_type, "application/json; charset=utf-8");
-        res.body() = body.dump();
+        res.body() = dump_json(body);
         res.keep_alive(true);
         res.prepare_payload();
         return res;
@@ -173,12 +181,19 @@ struct RpcServer::Impl
             response["error"] = json{{"code", -32600}, {"message", "no method"}};
             return response;
         }
+        const std::string method = request.at("method").get<std::string>();
         try {
             const json params = request.contains("params") ? request.at("params") : json::object();
-            response["result"] = service.call(request.at("method").get<std::string>(), params);
+            response["result"] = service.call(method, params);
         } catch (const RpcError &e) {
+            std::fprintf(stderr, "rpc %s refused: %s\n", method.c_str(), e.what());
+            std::fflush(stderr);
             response["error"] = json{{"code", e.code()}, {"message", e.what()}};
         } catch (const std::exception &e) {
+            // stderr rather than the log: the reason a call failed must survive even when the
+            // failure is a broken string that cannot be serialised back to the page.
+            std::fprintf(stderr, "rpc %s failed: %s\n", method.c_str(), e.what());
+            std::fflush(stderr);
             response["error"] = json{{"code", -32603}, {"message", e.what()}};
         }
         return response;

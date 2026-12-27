@@ -96,6 +96,72 @@ namespace {
 
 namespace fs = boost::filesystem;
 
+/** True when the path holds any character outside ASCII. The reused GUI resolves its fonts, shaders
+ *  and translation files through narrow (ANSI) strings, so a package that sits under a path with
+ *  Chinese characters in it loads no font, returns false from GUI_App::OnInit and quits before it
+ *  ever binds a port — which looks exactly like "the program does not start". */
+static bool has_non_ascii(const std::wstring &text)
+{
+    for (const wchar_t c : text)
+        if (c > 0x7f)
+            return true;
+    return false;
+}
+
+/** The same folder, reached through an ASCII path. Windows short (8.3) names would do it, but modern
+ *  volumes no longer generate them; a directory junction needs no administrator rights and is the
+ *  one such creator Windows ships (cmd's mklink /J), so the mirror is made once under LOCALAPPDATA and
+ *  reused. When no mirror can be made the original path is returned: a package under an ASCII path
+ *  (the common case) never enters this function at all. */
+static std::wstring ascii_mirror(const std::wstring &dir)
+{
+    if (!has_non_ascii(dir))
+        return dir;
+
+    wchar_t local[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH) == 0)
+        return dir;
+
+    const std::wstring home = std::wstring(local) + L"\\slic3rw";
+    const std::wstring link = home + L"\\mirror-" + std::to_wstring(std::hash<std::wstring>{}(dir));
+
+    if (GetFileAttributesW(link.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        CreateDirectoryW(home.c_str(), nullptr);
+        std::wstring command = L"cmd.exe /c mklink /J \"" + link + L"\" \"" + dir + L"\"";
+        std::vector<wchar_t> buffer(command.begin(), command.end());
+        buffer.push_back(L'\0');
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        startup.dwFlags = STARTF_USESHOWWINDOW;
+        startup.wShowWindow = SW_HIDE;
+        PROCESS_INFORMATION process{};
+        if (CreateProcessW(nullptr, buffer.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                           nullptr, &startup, &process)) {
+            WaitForSingleObject(process.hProcess, 15000);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+        }
+    }
+
+    if (GetFileAttributesW(link.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        trace("mirror: cannot mirror a non-ASCII install path; fonts will not load");
+        return dir;
+    }
+    trace("mirror: install path reached through an ASCII junction");
+    return link;
+}
+
+/** The executable's own folder as an ASCII path, which is the base everything the GUI loads by
+ *  relative path hangs off. The wide program path is used throughout: the narrow one loses exactly
+ *  the characters this is about. */
+static fs::path ascii_exe_dir()
+{
+    const std::wstring exe = boost::dll::program_location().wstring();
+    const size_t       slash = exe.find_last_of(L"\\/");
+    const std::wstring dir = slash == std::wstring::npos ? std::wstring(L".") : exe.substr(0, slash);
+    return fs::path(ascii_mirror(dir));
+}
+
 // GUI_App refuses to start unless resources_dir() points at a real directory:
 // on_init_inner() checks it before doing anything else. CLI::setup() does this
 // for the command line app; a service has to do it for itself. The lookup order
@@ -109,8 +175,7 @@ void set_up_resource_dirs()
         resources = fs::path(override);
 
     if (resources.empty()) {
-        const fs::path exe_dir = fs::path(boost::dll::program_location().string()).parent_path();
-        fs::path probe = exe_dir;
+        fs::path probe = ascii_exe_dir();
         for (int depth = 0; depth <= 4 && resources.empty(); ++depth) {
             if (fs::is_directory(probe / "resources" / "profiles"))
                 resources = probe / "resources";
@@ -145,8 +210,7 @@ std::string find_web_root()
         return fs::path(SLIC3RW_WEB_DIST_DEFAULT).string();
 #endif
 
-    const fs::path exe_dir = fs::path(boost::dll::program_location().string()).parent_path();
-    fs::path probe = exe_dir;
+    fs::path probe = ascii_exe_dir();
     for (int depth = 0; depth <= 6; ++depth) {
         if (fs::is_regular_file(probe / "web" / "dist" / "index.html"))
             return (probe / "web" / "dist").string();
