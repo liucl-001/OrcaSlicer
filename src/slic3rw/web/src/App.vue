@@ -151,6 +151,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             <Viewport
               ref="canvas"
               :bed="wb.bed.value"
+      :bed-svg="wb.bedSvg.value"
               :meshes="wb.meshes.value"
               :layers="layersShown"
               :toolpath="wb.previewKind.value === 'toolpath' ? wb.toolpath.value : null"

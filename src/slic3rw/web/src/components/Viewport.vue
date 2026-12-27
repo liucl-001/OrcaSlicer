@@ -50,6 +50,9 @@ const props = defineProps<{
   /** Which handle set the object gizmo shows: the wx manipulation gizmo in move, rotate or scale
    *  mode. Null hides it. */
   gizmo: GizmoMode
+  /** The machine's vendor build-plate texture, as the SVG it ships as. Empty when the machine has
+   *  none, in which case the plate keeps its plain surface and grid. */
+  bedSvg?: string
   /** The G-code view draws the toolpath alone: the wx Preview tab hides the objects, because a
    *  solid model on top of the paths hides the very thing the tab exists to show. */
   hideObjects?: boolean
@@ -203,21 +206,152 @@ function buildGrid(bed: BedInfo | null) {
   const depth = bed ? bed.shape.reduce((m, p) => Math.max(m, p[1]), 0) : 200
   const geometry = new THREE.BufferGeometry()
   geometry.setAttribute('position', new THREE.BufferAttribute(gridLines(width, depth), 3))
-  gridGroup.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: 0x6e7f96 })))
+  // Light enough to read on the frosted surface, thin enough not to compete with the models.
+  gridGroup.add(
+    new THREE.LineSegments(
+      geometry,
+      new THREE.LineBasicMaterial({ color: 0xb6c8e0, transparent: true, opacity: 0.55 }),
+    ),
+  )
   // Between the plate (-0.2) and the outline (0): visible on the plate, hidden by nothing.
   gridGroup.position.z = -0.1
+}
+
+/** The plate surface, painted once into a canvas and worn as a texture: a frosted sheet with a fine
+ *  grain and a debossed border, then the vendor's own build-plate picture drawn on top of it.
+ *
+ *  Two things shape this. A flat colour with a grid on it reads as a piece of virtual space, not as a
+ *  sheet of PEI or glass, which is why the grain is there at all. And WebView2 refuses to upload an
+ *  SVG image straight to WebGL ("texSubImage2D: bad image data") while a canvas is a source it always
+ *  accepts — so the SVG is drawn into the canvas and the canvas becomes the texture. The surface is
+ *  painted before the picture arrives, so the plate is never left without a material. */
+function bedTexture(svg: string): THREE.Texture | null {
+  const size = 512
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const context = canvas.getContext('2d')
+  if (!context) return null
+
+  // A sheet lit from the front: slightly darker at the back edge, so the plate has a direction.
+  const gradient = context.createLinearGradient(0, 0, 0, size)
+  gradient.addColorStop(0, '#5d6c82')
+  gradient.addColorStop(1, '#77869c')
+  context.fillStyle = gradient
+  context.fillRect(0, 0, size, size)
+
+  // Frosted grain. Fine and low-contrast on purpose: coarse noise reads as dirt, and the point is
+  // only that the surface is not mathematically flat.
+  const speckle = context.getImageData(0, 0, size, size)
+  const pixels = speckle.data
+  let seed = 20260101
+  for (let i = 0; i < pixels.length; i += 4) {
+    // Deterministic xorshift, so the same plate looks the same on every reload and in every shot.
+    seed ^= seed << 13
+    seed ^= seed >>> 17
+    seed ^= seed << 5
+    const grain = ((seed >>> 0) % 17) - 8
+    pixels[i] = Math.min(255, Math.max(0, pixels[i] + grain))
+    pixels[i + 1] = Math.min(255, Math.max(0, pixels[i + 1] + grain))
+    pixels[i + 2] = Math.min(255, Math.max(0, pixels[i + 2] + grain))
+  }
+  context.putImageData(speckle, 0, 0)
+
+  // The plate's own edge, a hair inside the outline the scene draws.
+  context.strokeStyle = 'rgba(226,236,250,0.28)'
+  context.lineWidth = 3
+  context.strokeRect(6, 6, size - 12, size - 12)
+
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.anisotropy = 8
+
+  if (svg.trim()) {
+    const image = new Image()
+    image.onload = () => {
+      // Drawn over the grain, not instead of it: a vendor picture is mostly transparent, and the
+      // sheet underneath is what makes it read as printed on the plate.
+      context.drawImage(image, 0, 0, size, size)
+      texture.needsUpdate = true
+    }
+    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+  }
+  return texture
+}
+
+/** The machine's name written along the front edge of the plate. Drawn into a canvas: no font file,
+ *  no second request, and the text stays a label on the bed instead of an object in the scene that
+ *  picking could hit. */
+function bedLabel(name: string): THREE.Texture | null {
+  const text = name.trim()
+  if (!text) return null
+  const canvas = document.createElement('canvas')
+  canvas.width = 1024
+  canvas.height = 96
+  const context = canvas.getContext('2d')
+  if (!context) return null
+
+  context.clearRect(0, 0, canvas.width, canvas.height)
+  context.textAlign = 'center'
+  context.textBaseline = 'middle'
+  context.fillStyle = 'rgba(232,241,255,0.78)'
+  // Shrink to fit: preset names are long ("Creality Ender-3 V3 SE 0.2 nozzle") and a fixed size
+  // either spills past the plate or leaves a short name tiny.
+  let size = 46
+  context.font = `600 ${size}px "Segoe UI", "Microsoft YaHei", sans-serif`
+  while (size > 18 && context.measureText(text).width > canvas.width - 40) {
+    size -= 2
+    context.font = `600 ${size}px "Segoe UI", "Microsoft YaHei", sans-serif`
+  }
+  context.fillText(text, canvas.width / 2, canvas.height / 2)
+
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.anisotropy = 8
+  return texture
 }
 
 function buildBed(bed: BedInfo | null) {
   disposeGroup(bedGroup)
   if (!bed) return
+
+  const xs = bed.shape.map((p) => p[0])
+  const ys = bed.shape.map((p) => p[1])
+  const minX = Math.min(...xs)
+  const maxX = Math.max(...xs)
+  const minY = Math.min(...ys)
+  const plateWidth = maxX - minX
+
+  // The plate wears its surface texture whether or not the vendor shipped a picture: the sheet is
+  // what the models sit on, and a flat fill reads as empty space.
+  const texture = bedTexture(props.bedSvg ?? '')
   const surface = new THREE.Mesh(
     bedPlate(bed),
-    new THREE.MeshStandardMaterial({ color: 0x39465c, metalness: 0.05, roughness: 0.95, side: THREE.DoubleSide }),
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: texture,
+      metalness: 0.04,
+      roughness: 0.92,
+      side: THREE.DoubleSide,
+    }),
   )
   surface.position.z = -0.2
   bedGroup.add(surface)
   bedGroup.add(new THREE.Line(bedOutline(bed), new THREE.LineBasicMaterial({ color: 0x8aa6cc })))
+
+  const label = bed.printer ? bedLabel(bed.printer) : null
+  if (label) {
+    const width = plateWidth * 0.6
+    const height = (width * 96) / 1024
+    const text = new THREE.Mesh(
+      new THREE.PlaneGeometry(width, height),
+      new THREE.MeshBasicMaterial({ map: label, transparent: true, depthWrite: false }),
+    )
+    // Just inside the front edge, lying flat on the plate, mirrored so it reads correctly from the
+    // default three-quarter view (the plate is seen from +Y, and text on the floor faces up).
+    text.position.set((minX + maxX) / 2, minY + height * 1.6, -0.15)
+    bedGroup.add(text)
+  }
 }
 
 function buildObjects(meshes: MeshInfo[]) {
@@ -795,7 +929,7 @@ onBeforeUnmount(() => {
   scene = null
 })
 
-watch(() => props.bed, (bed) => { buildBed(bed); buildGrid(bed); fit() }, { immediate: true })
+watch(() => [props.bed, props.bedSvg] as const, ([bed]) => { buildBed(bed); buildGrid(bed); fit() }, { immediate: true })
 // Refit only when the set of objects changes. Selecting a part, moving it, or a state refresh that
 // repeats the same objects must leave the camera where the user put it — the wx canvas never jumps
 // back to a default view because you clicked something.

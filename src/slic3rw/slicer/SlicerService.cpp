@@ -41,6 +41,7 @@
 #include "libslic3r/PrintConfig.hpp"
 #include "slic3r/GUI/BackgroundSlicingProcess.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/GLCanvas3D.hpp"
 #include "slic3r/GUI/PartPlate.hpp"
 #include "slic3r/GUI/Plater.hpp"
 #include "slic3r/GUI/Jobs/Worker.hpp"
@@ -244,6 +245,7 @@ json SlicerService::call(const std::string &method, const json &params)
     if (method == "plate.duplicate")     return plate_duplicate(p);
     if (method == "plate.rename")        return plate_rename(p);
     if (method == "plate.bed")           return plate_bed(p);
+    if (method == "bed.texture")         return bed_texture(p);
     if (method == "object.add_file")     return object_add_file(p);
     if (method == "object.remove")       return object_remove(p);
     if (method == "object.duplicate")    return object_duplicate(p);
@@ -604,6 +606,15 @@ json SlicerService::object_arrange(const json &p)
  *  keeps drawing the models where they were loaded. */
 void SlicerService::start_arrange()
 {
+    // The wx Arrange menu carries a minimum object distance; a headless run never opened that menu,
+    // so it stayed at 0 and imported models landed almost touching — which reads as one blob and
+    // gives a slicer almost no room for a skirt. 10 mm is one of the distances that menu offers.
+    run_on_main([]() {
+        if (Slic3r::GUI::GLCanvas3D *canvas = require_plater()->get_current_canvas3D())
+            canvas->get_arrange_settings().distance = 10.f;
+        return true;
+    });
+
     require_plater()->arrange();
 
     std::weak_ptr<bool> alive = m_alive;
@@ -651,6 +662,8 @@ json SlicerService::object_info(const json &p)
 
 // ------------------------------------------------------------------ preset
 
+static std::string bed_texture_path(const Slic3r::Preset &printer);
+
 json SlicerService::plate_bed(const json &p)
 {
     const int wanted = p.value("plate", 0);
@@ -681,10 +694,70 @@ json SlicerService::plate_bed(const json &p)
         }
         const Slic3r::Vec3d origin = plate->get_origin();
 
+        // What the bed is called and which picture it wears. The wx view prints the machine name on
+        // the plate and textures the plate from the vendor profile, so the same two things are what
+        // the page needs: the name to write along the edge, and whether a texture exists to fetch.
+        std::string printer_name;
+        std::string printer_model;
+        bool        has_texture = false;
+        if (Slic3r::PresetBundle *bundle = require_presets()) {
+            const Slic3r::Preset &selected = bundle->printers.get_selected_preset();
+            printer_name = selected.name;
+            if (const auto *model = selected.config.option<Slic3r::ConfigOptionString>("printer_model"))
+                printer_model = model->value;
+            has_texture = !bed_texture_path(selected).empty();
+        }
+
         return json{{"plate", index + 1},
                     {"shape", std::move(shape)},
                     {"printable_height", height},
+                    {"printer", printer_name},
+                    {"model", printer_model},
+                    {"texture", has_texture},
                     {"origin", json{origin.x(), origin.y(), origin.z()}}};
+    });
+}
+
+/** The bed picture the wx view shows: the vendor's own build-plate texture, found through the
+ *  preset exactly the way the 3D bed finds it, so a page and the wx view show one picture. Empty when
+ *  the machine has none, in which case the page keeps its plain plate. */
+std::string bed_texture_path(const Slic3r::Preset &printer)
+{
+    std::string path = Slic3r::PresetUtils::system_printer_bed_texture(printer);
+    if (path.empty())
+        if (const auto *custom = printer.config.option<Slic3r::ConfigOptionString>("bed_texture"))
+            path = custom->value;
+
+    boost::system::error_code ec;
+    if (!path.empty() && !boost::filesystem::exists(path, ec))
+        path.clear();
+    return path;
+}
+
+json SlicerService::bed_texture(const json &)
+{
+    return run_on_main([]() -> json {
+        Slic3r::PresetBundle *bundle = require_presets();
+        const Slic3r::Preset &printer = bundle->printers.get_selected_preset();
+        const std::string     path    = bed_texture_path(printer);
+
+        // The file is the vendor's, read as it lies on disk and handed over verbatim: parsing or
+        // re-rendering it here would be a second opinion about what the bed looks like.
+        std::string svg;
+        if (!path.empty()) {
+            std::ifstream in(path, std::ios::binary);
+            if (in) {
+                std::string contents((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                // A texture is a few KB. Anything this size is a wrong file, not a build plate.
+                if (contents.size() <= 4u * 1024u * 1024u)
+                    svg = std::move(contents);
+            }
+        }
+
+        return json{{"found", !svg.empty()},
+                    {"path", path},
+                    {"printer", printer.name},
+                    {"svg", std::move(svg)}};
     });
 }
 

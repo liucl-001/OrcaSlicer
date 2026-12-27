@@ -125,7 +125,20 @@ export interface BedInfo {
   plate: number
   shape: [number, number][]
   printable_height: number
+  /** The selected machine's preset name, written along the plate edge the way the wx bed does. */
+  printer?: string
+  model?: string
+  /** Whether the machine has a vendor build-plate texture to fetch with `bed.texture`. */
+  texture?: boolean
   origin: [number, number, number]
+}
+
+/** The vendor build-plate picture, handed over as the SVG the vendor shipped. */
+export interface BedTexture {
+  found: boolean
+  path: string
+  printer: string
+  svg: string
 }
 
 export interface MeshInfo {

@@ -443,3 +443,30 @@ wx）、`pluginhost`（PSL）、`slic3rw_studio`（PSL，含 transport 与 web�
 **为可验证性加的诊断字段**（`Viewport` 写到 `.viewport[data-viewer]`）：`objects[].screen`（该零件中心在**窗口** 1000×1000 坐标里的位置，点选命中可被脚本精确复现，不用猜坐标）、`objects[].position`、`toolpath`（G-code 段数）、`objectsVisible`，以及 `groups`（每个渲染组的可见性与子项数——"预览页还画着东西"这类现象能直接查出是哪个组画的，而不是看图猜）。
 
 **浏览器侧验证**（内置浏览器 + CDP 真实指针事件）：点选 `selection=['ffd79a']`；点选后拖动零件 bbox 由 `(147.9, 53.4)` 移到 `(108.7, 68.7)` 而 `camera` 不变；左键拖画布 `camera` 不变；连续 3 次裸悬停 `camera` 恒为 `[435.6,-341.6,355.6]`；预览页 `objectsVisible=false`、`toolpath=8` 段、层滑块 178→40 时 `toolpath` 由 8 段降为 6 段且读数变为「第 40 / 178 层 · Z 8.00 mm」。合成 `PointerEvent` **不能**用来测这些：OrbitControls 在 `pointerdown` 里调 `setPointerCapture`，合成事件会抛错并中断后续注册，必须用 CDP 的真实指针事件。
+
+### 热床：磨砂面 + 厂商纹理 + 机器名，排列间距 10 mm
+
+wx 的床面不是一块纯色板：它铺厂商的 `*_buildplate_texture.svg`，并在边缘写机器名。只画网格的
+"全虚拟"床看起来像一块空地，模型像悬在上面。三件事一起补：
+
+1. **服务端交出厂商图片**：新增 `bed.texture`，按当前打印机预设走
+   `PresetUtils::system_printer_bed_texture()`——和 wx 的 `Bed3D::detect_type()` 同一个来源，
+   所以两边看的是同一张图。回退到预设里的 `bed_texture` 自定义路径；文件不存在就当没有。
+   返回原文 SVG（上限 4 MB，超了视为拿错文件），页面自己贴。`plate.bed` 同时返回
+   `printer` / `model` / `texture`（是否有图），页面不必猜机器名。
+2. **页面画一张床面贴图**：`bedTexture()` 在 canvas 上先铺渐变 + 细颗粒 + 内嵌边框，再把厂商
+   SVG 叠上去。颗粒是必要的：纯色板读起来是虚拟空间，微粒才像一块 PEI 或玻璃。随机数用固定
+   种子的 xorshift，同一台机器每次重载、每张截图颗粒一致，比对才有效。
+   **SVG 必须先画进 canvas 才能当纹理**：WebView2 直接上传 SVG 图像给 WebGL 会报
+   `texSubImage2D: bad image data`，canvas 则始终可以。
+3. **机器名写在盘边**：`bedLabel()` 用 canvas 画文字（按床宽自动缩字号，长名如
+   "Creality Ender-3 V3 SE 0.2 nozzle" 不溢出），作为一张贴图平铺在床前沿内侧。它不进场景的
+   拾取组，点不中、选不上，只是印在板上的一行字。
+4. **排列间距 10 mm**：无窗口运行从没打开过 wx 的 Arrange 菜单，`ArrangeSettings::distance`
+   一直是 0，两个模型几乎贴上，看上去像一整块。改在 `start_arrange()` 里显式设 10 mm
+   （菜单里提供的档位之一，219 mm 床上留白合理），`object.add_file` 的自动排列同样生效。
+
+验收（CDP，自家 WebView2）：导入两个 STL → 自动排列 → `document.state` 两对象 X 区间
+`[68,108]` 与 `[113,153]`（间隙 5 mm 时）改 10 mm 后应为 `[67,107]` 与 `[114,154]`；
+`plate.bed` 返回 `printer="Creality Ender-3 V3 SE 0.2 nozzle"`、`texture=true`；
+`bed.texture` 回 3345 B SVG；截图里床面为磨砂灰蓝、网格淡、前沿有机器名。

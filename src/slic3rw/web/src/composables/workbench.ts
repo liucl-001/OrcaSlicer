@@ -12,6 +12,7 @@ import type { GizmoMode, TransformDelta } from '../lib/gizmo'
 import {
   SlicerClient,
   type BedInfo,
+  type BedTexture,
   type DocumentState,
   type FilamentSlot,
   type FilamentSlots,
@@ -61,6 +62,9 @@ export function useWorkbench() {
 
   const state = ref<DocumentState | null>(null)
   const bed = ref<BedInfo | null>(null)
+  /** The vendor build-plate picture of the selected machine, as the wx 3D bed wears it. Empty while
+   *  it is being fetched and for a machine the vendor shipped no texture with. */
+  const bedSvg = ref('')
   const meshes = ref<MeshInfo[]>([])
   const presets = ref<PresetLists | null>(null)
   const plates = ref<PlateInfo[]>([])
@@ -227,6 +231,14 @@ export function useWorkbench() {
     const doc = await client.call<DocumentState>('document.state')
     state.value = doc
     bed.value = await client.call<BedInfo>('plate.bed', { plate: doc.current_plate })
+    // Fetched alongside the bed, and only when the machine has one: the picture is the vendor's own
+    // and is the same for every plate, so a switch of machine is what triggers a reload.
+    if (bed.value?.texture) {
+      const texture = await client.call<BedTexture>('bed.texture')
+      bedSvg.value = texture.found ? texture.svg : ''
+    } else {
+      bedSvg.value = ''
+    }
     const next: MeshInfo[] = []
     for (const object of doc.objects)
       next.push(await client.call<MeshInfo>('object.mesh', { id: object.id }))
@@ -950,6 +962,7 @@ export function useWorkbench() {
     page,
     state,
     bed,
+    bedSvg,
     meshes,
     presets,
     plates,

@@ -110,6 +110,8 @@ private:
     nlohmann::json plate_duplicate(const nlohmann::json &p);
     nlohmann::json plate_rename(const nlohmann::json &p);
     nlohmann::json plate_bed(const nlohmann::json &p);
+    /** The vendor build-plate texture of the selected printer, as the wx 3D bed shows it. */
+    nlohmann::json bed_texture(const nlohmann::json &p);
     nlohmann::json object_add_file(const nlohmann::json &p);
     nlohmann::json object_remove(const nlohmann::json &p);
     nlohmann::json object_duplicate(const nlohmann::json &p);
