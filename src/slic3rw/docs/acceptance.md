@@ -72,6 +72,16 @@ GUI 手工切片的结果逐字节相同。**
 - 同一文档连切两次，两次输出哈希相同（服务是确定性的）。
 - 取消：`job.cancel` 后 2 s 内 `job.status` 变 `cancelled`，不留下半个文件。
 
+**无窗口运行不许有对话框。** 服务复用的是完整 GUI 初始化路径，那条路径会在启动时问人话：
+装没装 WebView2 运行时、上次的工程要不要恢复。窗口模式有人答，无窗口模式没人答——进程就站在
+一个看不见的模态框后面，所有 RPC 一起挂起，界面上只表现为"卡住"。规矩：
+
+- 服务侧起进程后，`(Get-Process slic3rw_slicer).MainWindowTitle` 必须是空的（窗口模式正常时是
+  `Orca Slicer - …`）。非空就是有框在等人。
+- `/health` 在启动后 1 s 内应答；任何 RPC 都不该以"几秒后超时"的方式失败。
+- 新增的"要不要…"式判断，无窗口分支一律取**不打扰**的那一侧（不下载、不弹窗、不恢复别人的会话），
+  并且写进 `docs/decisions.md`，别只写在代码注释里。
+
 ## 阶段 2 — 派生几何（预览即结果）
 
 判据：
@@ -108,6 +118,31 @@ GUI 手工切片的结果逐字节相同。**
   引导，不是白窗口或崩溃。
 - **端到端**：在壳里导入阶段 1 的 3MF、切片、看到进度事件、拿到 G-code 路径，且切片结果满足阶段 1
   的逐字节判据。这一步是壳存在的理由，缺它前面几条都只是"窗口能开"。
+
+### 用 DevTools 协议验收，不要用外部浏览器
+
+外部浏览器是另一套 Chromium、另一套 bug 清单：页面在它里面过，不证明在自家 WebView2 里过；
+页面在它里面挂，也说不清是页面的问题还是引擎版本的问题。壳因此提供 `--remote-debugging-port=<n>`，
+把 DevTools 协议开在**自己的 WebView2** 里：
+
+```powershell
+# 壳带着端口起来（页面就是它真正要跑的那个引擎，Edg/<版本>）
+& ...\slic3rw_studio.exe '--url=http://127.0.0.1:62851/?token=t1' --remote-debugging-port=9222
+(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9222/json/version).Content   # 看 Browser 字段
+
+# 读页面状态、点页面上的东西、截图，全走 CDP（F:\orca-build\cdp.mjs 是客户端）
+node cdp.mjs 9222 eval "(() => ({ connected: document.body.innerText.includes('服务已连接'), items: document.body.innerText.match(/[0-9]+ 项/)?.[0] }))()"
+node cdp.mjs 9222 shot F:\orca-build\ui_prepare.png 1440 920
+node cdp.mjs 9222 console 4          # 页面在自家引擎里的 console / 异常 / 渲染告警
+node cdp.mjs 9222 reload             # 冷启动首连的计时也在这里做
+```
+
+规矩：
+
+- 判据里的"页面能做什么"，一律以**壳里的 CDP**（`--remote-debugging-port`）为准，不以外部浏览器为准。
+- `--capture`/`--capture-stage` 出图仍然有效，但它等的是页面**自己报告已连接**（1.2 s 后抓帧），
+  不是固定睡眠：冷服务首连要几秒，热服务几百毫秒，固定等待要么拍到加载中的空参数树，要么白等。
+- 端口只在带参数时打开。出厂窗口不开调试口。
 
 ```powershell
 # 构建（Windows，需 vcvars64 环境；studio 不依赖 libslic3r，几秒就编完）
