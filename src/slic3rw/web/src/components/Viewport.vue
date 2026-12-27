@@ -292,6 +292,12 @@ function bedLabel(name: string): THREE.Texture | null {
   if (!context) return null
 
   context.clearRect(0, 0, canvas.width, canvas.height)
+  // The name is mirrored as it is drawn, not by turning the plane: the plate lies flat with its
+  // texture facing up, and the default view looks along +Y, so the quad shows the texture
+  // left-to-right reversed. Flipping the drawing keeps the plane a plain plate-facing quad and the
+  // name readable, where rotating the quad would also turn the letters upside down.
+  context.translate(canvas.width, 0)
+  context.scale(-1, 1)
   context.textAlign = 'center'
   context.textBaseline = 'middle'
   context.fillStyle = 'rgba(232,241,255,0.78)'
@@ -347,8 +353,7 @@ function buildBed(bed: BedInfo | null) {
       new THREE.PlaneGeometry(width, height),
       new THREE.MeshBasicMaterial({ map: label, transparent: true, depthWrite: false }),
     )
-    // Just inside the front edge, lying flat on the plate, mirrored so it reads correctly from the
-    // default three-quarter view (the plate is seen from +Y, and text on the floor faces up).
+    // Just inside the front edge, lying flat on the plate.
     text.position.set((minX + maxX) / 2, minY + height * 1.6, -0.15)
     bedGroup.add(text)
   }
