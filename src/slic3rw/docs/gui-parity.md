@@ -37,11 +37,13 @@
 
 | 原版 | 源码 | 状态 | 说明 |
 | --- | --- | --- | --- |
-| 画布点选对象 / 点空白取消 | `GLCanvas3D.cpp` 选择与 `on_right_click` 前置选中 | 有 | `Viewport` 里 Raycaster 拾取，mesh 名带对象 id；按下到抬起位移 > 5px 视为旋转视角、不选中 |
+| 画布点选对象 / 点空白取消 | `GLCanvas3D.cpp` 选择与 `on_right_click` 前置选中 | 有 | `Viewport` 里 Raycaster 拾取，mesh 名带对象 id；按下到抬起位移 > 5px 视为拖动视角、不选中 |
+| 画布视角手势 | `GLCanvas3D.cpp` 相机交互 | 有 | 左键拖空白环绕、右键与中键拖平移、滚轮缩放，无惯性；控制器是自己写的 `lib/view-orbit.ts`（three 的 OrbitControls 在释放事件丢失时会卡在旋转态，之后裸鼠标移动也转相机） |
+| 拖动对象与视角互不干扰 | `GLCanvas3D.cpp:5502` do_move | 有 | 按下命中已选对象则拖动该对象并关闭视角控制，松手恢复；按下落在 gizmo 手柄上的按压归手柄 |
 | 选中反馈 | `GLCanvas3D.cpp` 选中轮廓 | 有 | 对象发光 + 外包围框（`selectionGroup`），区域页自动切到"对象" |
 | 画布右键菜单 | `ContextMenuPopUp.cpp`、`GLCanvas3D.cpp` on_right_click | 半 | 有对象菜单（复制/居中/落地/删除 + 两个禁用项）与空白菜单（添加/排列/加盘）；原版的摆放面、切割、简化、中空、测量、绘制条目尚未进菜单 |
-| 移动 gizmo（拖动 + 输入框） | `GLCanvas3D.cpp:5502` do_move | 有 | 画布上直接拖对象滑动（实测 +20.5/+92.4 与服务端一致），加输入框；手柄在移动模式下也可用 |
-| 旋转 gizmo | Gizmos/GLGizmoRotate | 半 | `object.transform{rotate}` 有（度），手柄只显示 Z 轴，未实机验收 |
+| 移动 gizmo（拖动 + 输入框） | `GLCanvas3D.cpp:5502` do_move | 有 | 画布上直接拖对象滑动，写实例偏移（`document.state` 的 placement 与画布一致），加输入框；手柄在移动模式下也可用 |
+| 旋转 gizmo | Gizmos/GLGizmoRotate | 半 | `object.transform{rotate}` 有（度），手柄只显示 Z 轴；旋转与缩放仍改几何、不改实例摆放，未实机验收 |
 | 缩放 gizmo | Gizmos/GLGizmoScale | 半 | `object.transform{scale}` 有，手柄只显示 X 轴、按单因子等比，未实机验收 |
 | 摆放面（lay on face） | Gizmos/GLGizmoFaceDetector | 缺 | 需 `object.place_on_face{id, facet}` |
 | 切割（cut） | Gizmos/GLGizmoCut | 缺 | 需 `object.cut` |

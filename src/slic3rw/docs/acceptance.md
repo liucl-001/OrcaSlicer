@@ -135,7 +135,19 @@ node cdp.mjs 9222 eval "(() => ({ connected: document.body.innerText.includes('�
 node cdp.mjs 9222 shot F:\orca-build\ui_prepare.png 1440 920
 node cdp.mjs 9222 console 4          # 页面在自家引擎里的 console / 异常 / 渲染告警
 node cdp.mjs 9222 reload             # 冷启动首连的计时也在这里做
+
+# 画布手势：拖动、平移、点选，不要在页面里合成事件冒充
+node drag.mjs 9222 700 550 560 420 left     # 左键从空白拖到别处 = 环绕
+node drag.mjs 9222 620 500 520 420 right    # 右键拖 = 平移
+node state.mjs 9222 view                    # 相机、目标点、选中对象、对象在屏幕上的像素位置
+node state.mjs 9222 place                   # 服务端记录的摆放位置，用来对拖动是否落库
 ```
+
+画布把每帧状态写在 `[data-viewer]` 元素的 `dataset.viewer` 上（相机、目标点、每个对象在
+1000×1000 窗口坐标里的位置），`state.mjs` 就是读它并把坐标换算成像素：
+
+- 对象位置是**千分比**坐标，点之前要乘 `innerWidth`/`innerHeight`，否则点到空白。
+- 判断"视角自己动了"要读 `camera`：没有按键时的鼠标移动不应改变它。
 
 规矩：
 
