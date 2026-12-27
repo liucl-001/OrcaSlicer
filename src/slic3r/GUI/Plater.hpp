@@ -626,6 +626,11 @@ public:
     // Expose the slicing process so the device GUI can read the current
     // GCodeProcessorResult (e.g. the nozzle grouping for print-dispatch mapping).
     BackgroundSlicingProcess& background_process();
+    /** Tells the plater that no 3D canvas is being drawn. Slicing still runs, but the paths that
+     *  would only repaint the canvas (scene reloads, clearance overlays) are skipped: with a hidden
+     *  window there is no usable OpenGL context behind the canvas, and calling into it stalls the GUI
+     *  thread that everything else is queued on. */
+    void set_headless(bool headless);
     /* -1: send current gcode if not specified
      * -2: send all gcode to target machine */
     int send_gcode(int plate_idx = -1, Export3mfProgressFn proFn = nullptr);

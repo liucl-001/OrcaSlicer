@@ -7258,6 +7258,8 @@ struct Plater::priv
     bool auto_reslice_after_cancel {false};
     int m_is_RightClickInLeftUI{-1};
     int m_cur_slice_plate;
+    // See Plater::set_headless.
+    bool headless {false};
     //BBS: m_slice_all in .gcode.3mf file case, set true when slice all
     bool m_slice_all_only_has_gcode{ false };
 
@@ -11528,7 +11530,7 @@ unsigned int Plater::priv::update_background_process(bool force_validation, bool
                 return_state |= UPDATE_BACKGROUND_PROCESS_RESTART;
 
             process_validation_warnings(warnings);
-            if (printer_technology == ptFFF) {
+            if (printer_technology == ptFFF && !headless) {
                 view3D->get_canvas3d()->reset_sequential_print_clearance();
                 view3D->get_canvas3d()->set_as_dirty();
                 view3D->get_canvas3d()->request_extra_frame();
@@ -11542,7 +11544,7 @@ unsigned int Plater::priv::update_background_process(bool force_validation, bool
             //also update the warnings
             process_validation_warnings(warnings);
             return_state |= UPDATE_BACKGROUND_PROCESS_INVALID;
-            if (printer_technology == ptFFF) {
+            if (printer_technology == ptFFF && !headless) {
                 const Print* print = background_process.fff_print();
                 //Polygons polygons;
                 //if (print->config().print_sequence == PrintSequence::ByObject)
@@ -11699,7 +11701,7 @@ void Plater::priv::export_gcode(fs::path output_path, bool output_path_on_remova
 
     // bitmask of UpdateBackgroundProcessReturnState
     unsigned int state = update_background_process(true);
-    if (state & priv::UPDATE_BACKGROUND_PROCESS_REFRESH_SCENE)
+    if ((state & priv::UPDATE_BACKGROUND_PROCESS_REFRESH_SCENE) && !headless)
         view3D->reload_scene(false);
 
     if ((state & priv::UPDATE_BACKGROUND_PROCESS_INVALID) != 0)
@@ -11731,7 +11733,7 @@ void Plater::priv::export_gcode(fs::path output_path, bool output_path_on_remova
 
     // bitmask of UpdateBackgroundProcessReturnState
     unsigned int state = update_background_process(true);
-    if (state & priv::UPDATE_BACKGROUND_PROCESS_REFRESH_SCENE)
+    if ((state & priv::UPDATE_BACKGROUND_PROCESS_REFRESH_SCENE) && !headless)
         view3D->reload_scene(false);
 
     if ((state & priv::UPDATE_BACKGROUND_PROCESS_INVALID) != 0)
@@ -20573,7 +20575,7 @@ int Plater::export_3mf(const boost::filesystem::path& output_path, SaveStrategy 
     if (!(strategy & SaveStrategy::Backup)) {
         for (int i = 0; i < p->partplate_list.get_plate_count(); i++) {
             ThumbnailData* thumbnail_data = &p->partplate_list.get_plate(i)->thumbnail_data;
-            if (p->partplate_list.get_plate(i)->thumbnail_data.is_valid() &&  using_exported_file()) {
+            if ((p->partplate_list.get_plate(i)->thumbnail_data.is_valid() &&  using_exported_file()) || p->headless) {
                 //no need to generate thumbnail
                 BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": non need to re-generate thumbnail for gcode/exported mode of plate %1%")%i;
             }
@@ -20586,7 +20588,7 @@ int Plater::export_3mf(const boost::filesystem::path& output_path, SaveStrategy 
             thumbnails.push_back(thumbnail_data);
 
             ThumbnailData *no_light_thumbnail_data = &p->partplate_list.get_plate(i)->no_light_thumbnail_data;
-            if (p->partplate_list.get_plate(i)->no_light_thumbnail_data.is_valid() && using_exported_file()) {
+            if ((p->partplate_list.get_plate(i)->no_light_thumbnail_data.is_valid() && using_exported_file()) || p->headless) {
                 // no need to generate thumbnail
                 BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": non need to re-generate thumbnail for gcode/exported mode of plate %1%") % i;
             } else {
@@ -20603,7 +20605,7 @@ int Plater::export_3mf(const boost::filesystem::path& output_path, SaveStrategy 
 
             //generate top and picking thumbnails
             ThumbnailData* top_thumbnail = &p->partplate_list.get_plate(i)->top_thumbnail_data;
-            if (top_thumbnail->is_valid() &&  using_exported_file()) {
+            if ((top_thumbnail->is_valid() &&  using_exported_file()) || p->headless) {
                 //no need to generate thumbnail
                 BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": non need to re-generate top_thumbnail for gcode/exported mode of plate %1%")%i;
             }
@@ -20616,7 +20618,7 @@ int Plater::export_3mf(const boost::filesystem::path& output_path, SaveStrategy 
             top_thumbnails.push_back(top_thumbnail);
 
             ThumbnailData* picking_thumbnail = &p->partplate_list.get_plate(i)->pick_thumbnail_data;
-            if (picking_thumbnail->is_valid() &&  using_exported_file()) {
+            if ((picking_thumbnail->is_valid() &&  using_exported_file()) || p->headless) {
                 //no need to generate thumbnail
                 BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": non need to re-generate pick_thumbnail for gcode/exported mode of plate %1%")%i;
             }
@@ -20635,7 +20637,7 @@ int Plater::export_3mf(const boost::filesystem::path& output_path, SaveStrategy 
             //ThumbnailData* calibration_data = calibration_thumbnails[index];
             //const ThumbnailsParams calibration_params = { {}, false, true, true, true, p->partplate_list.get_curr_plate_index() };
             //p->generate_calibration_thumbnail(*calibration_data, PartPlate::cali_thumbnail_width, PartPlate::cali_thumbnail_height, calibration_params);
-            if (using_exported_file()) {
+            if (using_exported_file() || p->headless) {
                 //do nothing
             }
             else
@@ -22472,6 +22474,8 @@ void Plater::suppress_background_process(const bool stop_background_process)
 
 // Expose the slicing process to the device GUI.
 BackgroundSlicingProcess& Plater::background_process() { return p->background_process; }
+
+void Plater::set_headless(bool headless) { p->headless = headless; }
 
 void Plater::center_selection()             { p->center_selection(); }
 void Plater::drop_selection()               { p->drop_selection(); }

@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstdio>
 #include <fstream>
 #include <future>
@@ -42,6 +43,7 @@
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/PartPlate.hpp"
 #include "slic3r/GUI/Plater.hpp"
+#include "slic3r/GUI/Jobs/Worker.hpp"
 
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 
@@ -64,6 +66,17 @@ std::thread::id g_gui_thread;
 wxApp        *g_wx_app = nullptr;
 
 bool on_gui_thread() { return std::this_thread::get_id() == g_gui_thread; }
+
+/** Temporary diagnostic: prints a job stage to stderr so a hang can be located from the log instead
+ *  of guessed at. Enabled by SLIC3RW_TRACE=1. */
+void job_trace(const char *stage)
+{
+    static const bool on = std::getenv("SLIC3RW_TRACE") != nullptr;
+    if (!on)
+        return;
+    std::fprintf(stderr, "[job] %s\n", stage);
+    std::fflush(stderr);
+}
 
 // Runs fn on the GUI thread and returns its result. The HTTP threads and the
 // job thread use this for every call into the plater: none of that code is
@@ -158,8 +171,17 @@ SlicerService::SlicerService()
     // Slice progress is published by the background slicing process as an event
     // on the plater. Forward it so the UI can draw a bar without polling.
     if (Slic3r::GUI::Plater *plater = Slic3r::GUI::wxGetApp().plater()) {
+        // Nothing is drawn behind the canvas here, so the plater must not try to repaint it: those
+        // calls stall the GUI thread the whole service is queued on.
+        plater->set_headless(true);
         plater->Bind(Slic3r::GUI::EVT_SLICING_UPDATE, [this](Slic3r::SlicingStatusEvent &e) {
             this->set_progress(e.status.text, e.status.percent);
+            // The running job reports the same numbers, so a page polling job.status sees them too.
+            std::lock_guard<std::mutex> lock(m_job_mutex);
+            if (m_job.state == "running" && e.status.percent >= 0) {
+                m_job.percent = e.status.percent;
+                m_job.phase   = e.status.text;
+            }
         });
     }
 }
@@ -1158,8 +1180,13 @@ json SlicerService::slice_start(const json &p)
 
     const int count = run_on_main([]() { return require_plater()->get_partplate_list().get_plate_count(); });
     if (plates.empty()) {
-        const int current = run_on_main([]() { return require_plater()->get_partplate_list().get_curr_plate_index() + 1; });
-        plates.push_back(current);
+        // "Slice" with no plate list means the whole document, the way the GUI's "slice all" does:
+        // a project routinely holds objects on a plate that is not the one on screen — adding a
+        // plate switches to the new, empty one — and slicing only the visible plate would then
+        // report "no object" while the document plainly has some. Empty plates are skipped by the
+        // job itself, so listing them all costs nothing.
+        for (int plate = 1; plate <= count; ++plate)
+            plates.push_back(plate);
     }
     for (const int plate : plates)
         if (plate < 1 || plate > count)
@@ -1199,6 +1226,7 @@ void SlicerService::run_job(std::string job_id, std::vector<int> plates, std::st
 {
     try {
         json files = json::array();
+        json skipped = json::array();
         for (const int plate : plates) {
             if (m_cancel) {
                 std::lock_guard<std::mutex> lock(m_job_mutex);
@@ -1214,12 +1242,47 @@ void SlicerService::run_job(std::string job_id, std::vector<int> plates, std::st
                 base.resize(base.size() - 6);
             const std::string output = (fs::path(dir) / (base + (plates.size() > 1 ? "-" + std::to_string(plate) : "") + ".gcode")).string();
 
-            run_on_main([plate, output]() {
+            // Selecting the plate comes first: the object list the export reads is per plate, so
+            // checking for objects before switching would look at the plate that happened to be
+            // selected last. The count has to be that of the plate's own objects, not of the whole
+            // Model — the Model holds every plate's objects, so `model().objects` is non-empty even
+            // when the plate being sliced carries nothing, and exporting such a plate schedules an
+            // export over an empty print that never starts and never finishes.
+            const int object_count = run_on_main([plate]() {
+                job_trace("select plate enter");
                 Slic3r::GUI::Plater *plater = require_plater();
-                if (plater->model().objects.empty())
-                    throw RpcError(-32003, "no object on the plate");
                 if (plater->get_partplate_list().get_curr_plate_index() != plate - 1)
                     plater->select_plate(plate - 1);
+                job_trace("select plate done");
+                Slic3r::GUI::PartPlate *current = plater->get_partplate_list().get_plate(plate - 1);
+                return current == nullptr ? 0 : (int) current->get_objects_on_this_plate().size();
+            });
+            job_trace("plate inspected");
+            // An empty plate is skipped rather than failed: the GUI lets a project carry an unused
+            // plate after "add plate", and slicing all of them must not turn that into an error.
+            if (object_count == 0) {
+                skipped.push_back(plate);
+                job_trace("plate skipped (no objects)");
+                continue;
+            }
+            run_on_main([output]() {
+                job_trace("export enter");
+                Slic3r::GUI::Plater *plater = require_plater();
+                // A previous export that was scheduled but never started leaves m_export_path
+                // behind, and schedule_export then silently does nothing — export_gcode_to_file
+                // still returns success, so the job would wait for an export that never runs.
+                // Clearing the leftover here is what makes a second export (and every plate after
+                // the first) possible at all.
+                if (!plater->background_process().running() && plater->background_process().is_export_scheduled())
+                    plater->background_process().reset_export();
+                // The plater refuses to start a print while its UI job worker is busy ("ui jobs
+                // running, return false" in restart_background_process) — and with more than one plate
+                // a later plate does reach the export while an earlier plate's own bookkeeping job is
+                // still in flight, which silently schedules the export and never starts it. Waiting for
+                // the worker here is what makes a multi-plate job actually run.
+                job_trace(("ui worker idle=" + std::to_string((int) plater->get_ui_job_worker().is_idle())).c_str());
+                plater->get_ui_job_worker().wait_for_idle(10000);
+                job_trace("ui worker waited");
                 // The plate thumbnail is rendered through the 3D canvas, and this process has no
                 // visible window, so there is no OpenGL context behind the canvas. Calling that
                 // callback from the slicing thread dereferences it and takes the whole service down
@@ -1230,12 +1293,21 @@ void SlicerService::run_job(std::string job_id, std::vector<int> plates, std::st
                 plater->background_process().set_thumbnail_cb(Slic3r::ThumbnailsGeneratorCallback());
                 if (!plater->export_gcode_to_file(output, true))
                     throw RpcError(-32003, "cannot start the export");
+                job_trace("export accepted");
             });
+            job_trace("export call returned");
 
-            // The export runs on the slicing background thread; wait for both
-            // flags to drop, the way the GUI's own completion handler does.
-            bool started = false;
+            // The export runs on the slicing background thread; wait for both flags to drop, the way
+            // the GUI's own completion handler does. `started` is set as soon as the export was
+            // accepted — waiting for the flags to be observed busy would miss an export that fails
+            // in the first 200 ms and then spin here forever, which is exactly how an empty plate
+            // used to hang the job.
+            bool started = true;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(30);
+            int polls = 0;
             for (;;) {
+                if (++polls % 25 == 1)
+                    job_trace("polling export state");
                 if (m_cancel) {
                     run_on_main([]() {
                         auto &process = require_plater()->background_process();
@@ -1255,6 +1327,14 @@ void SlicerService::run_job(std::string job_id, std::vector<int> plates, std::st
                 started         = started || busy;
                 if (started && !busy)
                     break;
+                if (std::chrono::steady_clock::now() > deadline) {
+                    run_on_main([]() {
+                        auto &process = require_plater()->background_process();
+                        process.stop();
+                        process.reset_export();
+                    });
+                    throw RpcError(-32008, "the export did not finish within 30 minutes: " + output);
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
             }
 
@@ -1264,34 +1344,45 @@ void SlicerService::run_job(std::string job_id, std::vector<int> plates, std::st
             files.push_back(json{{"plate", plate}, {"path", output}, {"size", fs::file_size(output)}});
         }
 
-        std::lock_guard<std::mutex> lock(m_job_mutex);
-        m_job.state   = "done";
-        m_job.percent = 100;
-        m_job.phase   = "done";
-        m_job.output  = plates.empty() ? std::string() : files.front().at("path").get<std::string>();
-        m_job.result  = json{{"files", files}};
+        // Every requested plate was empty: that is a failure the caller has to hear about, not a job
+        // that quietly wrote nothing.
+        if (files.empty())
+            throw RpcError(-32003, "no object on any of the requested plates");
+
+        std::string output;
+        {
+            std::lock_guard<std::mutex> lock(m_job_mutex);
+            m_job.state   = "done";
+            m_job.percent = 100;
+            m_job.phase   = "done";
+            m_job.output  = files.front().at("path").get<std::string>();
+            m_job.result  = json{{"files", files}, {"skipped", skipped}};
+            output        = m_job.output;
+        }
 
         // Remember what was last written; the previews read this file and no
         // other. Dropping the parsed cache here is what makes a new slice
         // visible to the next preview call.
         {
             std::lock_guard<std::mutex> gcode_lock(m_gcode_mutex);
-            m_last_gcode = m_job.output;
+            m_last_gcode = output;
             m_gcode.reset();
         }
         emit("job_done", json{{"job", job_id}, {"ok", true}});
     } catch (const std::exception &e) {
-        std::lock_guard<std::mutex> lock(m_job_mutex);
-        m_job.state = "failed";
-        m_job.error = e.what();
-        emit("job_done", json{{"job", job_id}, {"ok", false}, {"error", e.what()}});
+        std::string what = e.what();
+        {
+            std::lock_guard<std::mutex> lock(m_job_mutex);
+            m_job.state = "failed";
+            m_job.error = what;
+        }
+        emit("job_done", json{{"job", job_id}, {"ok", false}, {"error", what}});
     }
 }
 
 json SlicerService::job_status(const json &p)
 {
     const std::string job = p.value("job", std::string());
-    std::lock_guard<std::mutex> lock(m_job_mutex);
     if (m_job.id.empty())
         return json{{"job", ""}, {"state", "idle"}, {"percent", -1}};
     if (!job.empty() && job != m_job.id)
