@@ -44,7 +44,9 @@
 #include "slic3r/GUI/PartPlate.hpp"
 #include "slic3r/GUI/Plater.hpp"
 #include "slic3r/GUI/Jobs/Worker.hpp"
+#include "libslic3r/GCode/Thumbnails.hpp"
 
+#include "GcodeThumbnail.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 
 #include <cmath>
@@ -77,6 +79,8 @@ void job_trace(const char *stage)
     std::fprintf(stderr, "[job] %s\n", stage);
     std::fflush(stderr);
 }
+
+void job_trace(const std::string &stage) { job_trace(stage.c_str()); }
 
 // Runs fn on the GUI thread and returns its result. The HTTP threads and the
 // job thread use this for every call into the plater: none of that code is
@@ -346,8 +350,17 @@ json SlicerService::document_save(const json &p)
 
 json SlicerService::document_state(const json &)
 {
-    return run_on_main([]() -> json {
+    return run_on_main([this]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
+
+        // Settle the document once, before anybody can import into it. The plater the window creates
+        // on start-up is not yet the one a "new project" produces, and the first import then lands on
+        // a plate that is not the selected one — the plate bar shows two plates and the slice runs on
+        // the empty one.
+        if (!m_document_settled) {
+            plater->new_project(true, true);
+            m_document_settled = true;
+        }
 
         json objects = json::array();
         int  index   = 0;
@@ -441,13 +454,26 @@ json SlicerService::object_add_file(const json &p)
 
     return run_on_main([this, path]() -> json {
         Slic3r::GUI::Plater *plater = require_plater();
+        if (!m_document_settled) {
+            plater->new_project(true, true);
+            m_document_settled = true;
+        }
+        const size_t before = plater->model().objects.size();
         const std::vector<fs::path> files{fs::path(path)};
         const std::vector<size_t>   plates = plater->load_files(files);
         json ids = json::array();
         for (size_t i = 0; i < plater->model().objects.size(); ++i)
             ids.push_back((int) i);
         shadow_changed();
-        return json{{"plates_loaded", plates.size()}, {"objects", std::move(ids)}, {"rev", m_shadow.rev}};
+        // A load drops the new object where the plate is free; with an object already there it lands
+        // on top of it. The window follows an import with the same arrange pass, so the two models
+        // end up side by side instead of inside each other. It finishes on the job worker and is
+        // announced by `arrange.done`, exactly like the Arrange button.
+        const bool arranging = before > 0 && ids.size() > before;
+        if (arranging)
+            start_arrange();
+        return json{{"plates_loaded", plates.size()}, {"objects", std::move(ids)},
+                    {"arranging", arranging}, {"rev", m_shadow.rev}};
     });
 }
 
@@ -567,27 +593,35 @@ json SlicerService::object_arrange(const json &p)
         // the main loop. Blocking the main thread until it is done would stop
         // the very loop that finalises it, so the call reports "started" and a
         // watcher announces the end as an event.
-        plater->arrange();
-
-        std::weak_ptr<bool> alive = m_alive;
-        std::thread([this, alive]() {
-            while (!alive.expired()) {
-                if (run_on_main([]() { return require_plater()->get_ui_job_worker().is_idle(); }))
-                    break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(150));
-            }
-            if (alive.expired())
-                return;
-            run_on_main([]() { require_plater()->update(); });
-            this->emit("arrange.done", json{{"ok", true}});
-            // Arranging finishes on its own schedule, possibly after the page that asked has moved
-            // on. It reports through the notification centre so the message appears wherever the
-            // user happens to be looking, in their own language.
-            this->notice("success", "notice.arranged", "Arrangement finished");
-        }).detach();
+        start_arrange();
 
         return json{{"started", true}};
     });
+}
+
+/** Starts the arrange pass and watches for its end. Shared by the Arrange button and by an import
+ *  that lands next to an existing model: both need the finished positions published, or the page
+ *  keeps drawing the models where they were loaded. */
+void SlicerService::start_arrange()
+{
+    require_plater()->arrange();
+
+    std::weak_ptr<bool> alive = m_alive;
+    std::thread([this, alive]() {
+        while (!alive.expired()) {
+            if (run_on_main([]() { return require_plater()->get_ui_job_worker().is_idle(); }))
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        }
+        if (alive.expired())
+            return;
+        run_on_main([]() { require_plater()->update(); });
+        this->emit("arrange.done", json{{"ok", true}});
+        // Arranging finishes on its own schedule, possibly after the page that asked has moved
+        // on. It reports through the notification centre so the message appears wherever the
+        // user happens to be looking, in their own language.
+        this->notice("success", "notice.arranged", "Arrangement finished");
+    }).detach();
 }
 
 
@@ -1227,6 +1261,47 @@ void SlicerService::run_job(std::string job_id, std::vector<int> plates, std::st
     try {
         json files = json::array();
         json skipped = json::array();
+
+        // Which pictures the file should carry comes from the printer profile's `thumbnails` option,
+        // exactly as the wx build reads it. Only PNG is drawn here; the other formats are what a
+        // firmware-specific encoder would write, and this is one renderer, not five.
+        std::string thumbnail_source;
+        const std::vector<std::pair<slic3rw::ThumbnailSize, bool>> thumbnails = run_on_main([&thumbnail_source]() {
+            std::vector<std::pair<slic3rw::ThumbnailSize, bool>> out;
+            Slic3r::PresetBundle *bundle = Slic3r::GUI::wxGetApp().preset_bundle;
+            if (bundle == nullptr) {
+                thumbnail_source = "no preset bundle";
+                return out;
+            }
+            // The option lives in the printer preset. full_config() merges the three presets, which is
+            // what the wx export path reads, so it is the first thing to try; a bundle without a
+            // selected printer has nothing to merge and the printer preset is read directly.
+            const Slic3r::DynamicPrintConfig full = bundle->full_config(false);
+            const Slic3r::ConfigBase *config     = &full;
+            if (config->option<Slic3r::ConfigOptionString>("thumbnails") == nullptr)
+                config = &bundle->printers.get_edited_preset().config;
+
+            if (const auto value = config->option<Slic3r::ConfigOptionString>("thumbnails"))
+                thumbnail_source = value->value;
+            const auto list = Slic3r::GCodeThumbnails::make_and_check_thumbnail_list(*config);
+            for (const auto &[format, size] : list.first)
+                out.push_back({slic3rw::ThumbnailSize{(int) size.x(), (int) size.y()},
+                               format == Slic3r::GCodeThumbnailsFormat::PNG});
+
+            // A printer profile that asks for no picture at all (the generic machine ships an empty
+            // list) would leave every file from here without a preview, which is the one thing a
+            // file viewer and a printer screen both need. Fall back to the sizes every firmware
+            // understands rather than writing nothing.
+            if (out.empty()) {
+                thumbnail_source = "defaults, the printer asks for none";
+                for (const auto size : {slic3rw::ThumbnailSize{16, 16}, {220, 124}, {440, 260}})
+                    out.push_back({size, true});
+            }
+            return out;
+        });
+        if (thumbnails.empty())
+            job_trace("thumbnail list empty, option = '" + thumbnail_source + "'");
+
         for (const int plate : plates) {
             if (m_cancel) {
                 std::lock_guard<std::mutex> lock(m_job_mutex);
@@ -1340,6 +1415,17 @@ void SlicerService::run_job(std::string job_id, std::vector<int> plates, std::st
 
             if (!fs::exists(output))
                 throw RpcError(-32007, "the export finished but no G-code was written to " + output);
+
+            // The preview picture a firmware shows comes from a THUMBNAIL block inside the file. The wx
+            // build renders it through the 3D canvas, which this process has no OpenGL context for; the
+            // picture is drawn here from the parsed G-code instead, so a file sliced by the service
+            // still opens with a preview on the printer's screen. A failure only costs the picture.
+            if (!thumbnails.empty()) {
+                Slic3r::GCodeProcessor processor;
+                processor.process_file(output);
+                if (!write_gcode_thumbnails(output, processor.get_result(), thumbnails))
+                    job_trace("thumbnail block not written");
+            }
 
             files.push_back(json{{"plate", plate}, {"path", output}, {"size", fs::file_size(output)}});
         }
@@ -2280,20 +2366,28 @@ json SlicerService::gcode_thumbnail(const json &p)
     if (!file)
         throw RpcError(-32007, "cannot open the G-code: " + path);
 
+    // The file carries one picture per configured size. A panel wants the biggest one it can get, so
+    // every block is read and the largest kept rather than stopping at the first.
+    struct Block {
+        int         width = 0, height = 0;
+        size_t      declared = 0;
+        std::string encoded;
+    };
+    Block       best;
     bool        inside     = false;
     bool        collecting = false;
-    bool        found      = false;
-    int         width = 0, height = 0;
-    size_t      declared   = 0;
-    std::string encoded;
+    Block       current;
     std::string line;
     while (std::getline(file, line)) {
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
         if (!inside) {
             // Any of the formats the slicer can emit is announced by this marker.
-            if (line.find("THUMBNAIL_BLOCK_START") != std::string::npos)
-                inside = true;
+            if (line.find("THUMBNAIL_BLOCK_START") != std::string::npos) {
+                inside     = true;
+                collecting = false;
+                current    = Block{};
+            }
             continue;
         }
         if (!collecting) {
@@ -2304,12 +2398,12 @@ json SlicerService::gcode_thumbnail(const json &p)
                 if (x != std::string::npos) {
                     const size_t space = line.find(' ', x);
                     try {
-                        width    = std::stoi(line.substr(tag + 7, x - (tag + 7)));
-                        height   = std::stoi(line.substr(x + 1, space - (x + 1)));
-                        declared = (size_t) std::stoull(line.substr(space + 1));
+                        current.width    = std::stoi(line.substr(tag + 7, x - (tag + 7)));
+                        current.height   = std::stoi(line.substr(x + 1, space - (x + 1)));
+                        current.declared = (size_t) std::stoull(line.substr(space + 1));
                     } catch (const std::exception &) {
-                        width = height = 0;
-                        declared       = 0;
+                        current.width = current.height = 0;
+                        current.declared               = 0;
                     }
                     collecting = true;
                 }
@@ -2319,30 +2413,36 @@ json SlicerService::gcode_thumbnail(const json &p)
             continue;
         }
         if (line.find(" end") != std::string::npos && line.rfind(";", 0) == 0 && line.size() < 40) {
-            found = true;
-            break;
+            if (!current.encoded.empty() &&
+                (long) current.width * (long) current.height > (long) best.width * (long) best.height)
+                best = current;
+            collecting = false;
+            continue;
+        }
+        if (line.find("THUMBNAIL_BLOCK_END") != std::string::npos) {
+            inside = false;
+            continue;
         }
         // Body lines look like "; <base64>"; the prefix is part of the comment.
         if (line.rfind("; ", 0) == 0)
-            encoded += line.substr(2);
+            current.encoded += line.substr(2);
         else if (line.rfind(";", 0) == 0)
-            encoded += line.substr(1);
+            current.encoded += line.substr(1);
     }
 
-    if (!found || encoded.empty())
+    if (best.encoded.empty())
         return json{{"path", path},
                     {"found", false},
-                    {"reason",
-                     "the G-code carries no thumbnail block; a windowless service has no OpenGL canvas to render one, "
-                     "so slicing here never writes thumbnails even when the printer profile asks for them"}};
+                    {"reason", "this G-code carries no thumbnail block; the file was written before the picture "
+                               "was added, or by an export that skipped it"}};
 
     return json{{"path", path},
                 {"found", true},
-                {"width", width},
-                {"height", height},
-                {"declared_bytes", declared},
+                {"width", best.width},
+                {"height", best.height},
+                {"declared_bytes", best.declared},
                 {"mime", "image/png"},
-                {"base64", std::move(encoded)}};
+                {"base64", std::move(best.encoded)}};
 }
 
 } // namespace slic3rw

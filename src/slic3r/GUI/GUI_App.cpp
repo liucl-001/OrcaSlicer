@@ -2710,9 +2710,19 @@ void GUI_App::init_download_path()
     }
 }
 
+// Set by the windowless run (the slicing service, src/slic3rw) before wxEntry. Anything the GUI
+// would ask a person standing at the window — install this runtime, restore that backup — has no
+// audience there and would block the service behind a modal dialog, so those paths check this.
+bool g_windowless_run = false;
+
 #if wxUSE_WEBVIEW_EDGE
 void GUI_App::init_webview_runtime()
 {
+    if (g_windowless_run) {
+        BOOST_LOG_TRIVIAL(info) << "WebView2 runtime check skipped: windowless run.";
+        return;
+    }
+
     // Check whether the Microsoft WebView2 runtime is already present.
     if (WebView::CheckWebViewRuntime()) {
         BOOST_LOG_TRIVIAL(info) << "WebView2 runtime detected.";

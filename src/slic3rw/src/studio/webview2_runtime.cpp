@@ -7,7 +7,6 @@
 
 #include <windows.h>
 #include <shellapi.h>
-#include <urlmon.h>
 #include <WebView2.h>
 
 #include <vector>
@@ -61,6 +60,26 @@ std::wstring VersionFromDisk(const std::wstring &base) {
   return best;
 }
 
+/** A machine with Edge installed can host the WebView2 control out of Edge's own runtime tree. It is
+ *  not registered as a WebView2 client, so the registry says nothing about it — only the tree does. */
+std::wstring VersionFromEdge(const std::wstring &base) {
+  const std::wstring root = base + L"\\Microsoft\\Edge\\Application";
+  WIN32_FIND_DATAW data{};
+  HANDLE find = FindFirstFileW((root + L"\\*").c_str(), &data);
+  if (find == INVALID_HANDLE_VALUE) return {};
+  std::wstring best;
+  do {
+    if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+    if (data.cFileName[0] == L'.') continue;
+    if (GetFileAttributesW((root + L"\\" + data.cFileName + L"\\EBWebView\\msedgewebview2.exe").c_str()) ==
+        INVALID_FILE_ATTRIBUTES)
+      continue;
+    if (best.empty() || wcscmp(data.cFileName, best.c_str()) > 0) best = data.cFileName;
+  } while (FindNextFileW(find, &data));
+  FindClose(find);
+  return best;
+}
+
 std::string Narrow(const std::wstring &text) {
   if (text.empty()) return {};
   const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
@@ -76,89 +95,88 @@ std::string Narrow(const std::wstring &text) {
 const wchar_t *RuntimeDownloadUrl() { return kBootstrapperUrl; }
 
 Info Detect() {
-  Info info;
+  // Probed once per process: the answer cannot change while the shell is running, and the loader call
+  // is not free — asking repeatedly is what makes start-up look like it is going online.
+  static const Info cached = [] {
+    Info info;
 
-  // The loader is statically linked, so asking it is the shortest route to the truth. It reports the
-  // version of whatever runtime the client will actually use, not merely what is on disk.
-  LPWSTR version = nullptr;
-  if (SUCCEEDED(GetAvailableCoreWebView2BrowserVersionString(nullptr, &version)) && version) {
-    info.version = version;
-    CoTaskMemFree(version);
-    if (!info.version.empty()) {
+    // The loader is statically linked, so asking it is the shortest route to the truth. It reports the
+    // version of whatever runtime the client will actually use, not merely what is on disk.
+    LPWSTR version = nullptr;
+    if (SUCCEEDED(GetAvailableCoreWebView2BrowserVersionString(nullptr, &version)) && version) {
+      info.version = version;
+      CoTaskMemFree(version);
+      if (!info.version.empty()) {
+        info.installed = true;
+        info.source = "loader-api";
+        return info;
+      }
+    }
+
+    // The runtime can be installed and still not answer the loader API (a damaged fix-up, a locked
+    // file). The registry and the install tree are the official fallbacks.
+    const std::wstring client = std::wstring(L"SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\") + kClientGuid;
+    const std::wstring client_wow = std::wstring(L"SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\") + kClientGuid;
+    struct Attempt {
+      HKEY root;
+      const std::wstring *key;
+      const char *source;
+    } attempts[] = {
+        {HKEY_LOCAL_MACHINE, &client_wow, "registry(hklm-wow64)"},
+        {HKEY_LOCAL_MACHINE, &client, "registry(hklm)"},
+        {HKEY_CURRENT_USER, &client, "registry(hkcu)"},
+    };
+    for (const Attempt &attempt : attempts) {
+      const std::wstring value = RegistryVersion(attempt.root, *attempt.key);
+      if (value.empty()) continue;
       info.installed = true;
-      info.source = "loader-api";
+      info.version = value;
+      info.source = attempt.source;
       return info;
     }
-  }
 
-  // The runtime can be installed and still not answer the loader API (a damaged fix-up, a locked
-  // file). The registry and the install tree are the official fallbacks.
-  const std::wstring client = std::wstring(L"SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\") + kClientGuid;
-  const std::wstring client_wow = std::wstring(L"SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\") + kClientGuid;
-  struct Attempt {
-    HKEY root;
-    const std::wstring *key;
-    const char *source;
-  } attempts[] = {
-      {HKEY_LOCAL_MACHINE, &client_wow, "registry(hklm-wow64)"},
-      {HKEY_LOCAL_MACHINE, &client, "registry(hklm)"},
-      {HKEY_CURRENT_USER, &client, "registry(hkcu)"},
-  };
-  for (const Attempt &attempt : attempts) {
-    const std::wstring value = RegistryVersion(attempt.root, *attempt.key);
-    if (value.empty()) continue;
-    info.installed = true;
-    info.version = value;
-    info.source = attempt.source;
+    for (const wchar_t *name : {L"ProgramFiles(x86)", L"ProgramFiles", L"LOCALAPPDATA"}) {
+      const std::wstring base = EnvironmentVariable(name);
+      if (base.empty()) continue;
+      const std::wstring found = VersionFromDisk(base);
+      if (found.empty()) continue;
+      info.installed = true;
+      info.version = found;
+      info.source = "filesystem(" + Narrow(name) + ")";
+      return info;
+    }
+
+    // Some machines carry no WebView2 client at all and still render the control out of Edge.
+    for (const wchar_t *name : {L"ProgramFiles(x86)", L"ProgramFiles"}) {
+      const std::wstring base = EnvironmentVariable(name);
+      if (base.empty()) continue;
+      const std::wstring found = VersionFromEdge(base);
+      if (found.empty()) continue;
+      info.installed = true;
+      info.version = found;
+      info.source = "edge(" + Narrow(name) + ")";
+      return info;
+    }
+
     return info;
-  }
-
-  for (const wchar_t *name : {L"ProgramFiles(x86)", L"ProgramFiles", L"LOCALAPPDATA"}) {
-    const std::wstring base = EnvironmentVariable(name);
-    if (base.empty()) continue;
-    const std::wstring found = VersionFromDisk(base);
-    if (found.empty()) continue;
-    info.installed = true;
-    info.version = found;
-    info.source = "filesystem(" + Narrow(name) + ")";
-    return info;
-  }
-
-  return info;
+  }();
+  return cached;
 }
 
 bool InstallRuntime(std::string *error) {
-  wchar_t temp[MAX_PATH]{};
-  if (GetTempPathW(MAX_PATH, temp) == 0) {
-    if (error) *error = "cannot resolve the temp directory";
-    return false;
-  }
-  const std::wstring dest = std::wstring(temp) + L"slic3rw_webview2_setup.exe";
-
-  const HRESULT hr = URLDownloadToFileW(nullptr, kBootstrapperUrl, dest.c_str(), 0, nullptr);
-  if (FAILED(hr)) {
-    if (error) *error = "downloading the bootstrapper failed (HRESULT " + std::to_string(hr) + ")";
-    return false;
-  }
-
-  WIN32_FILE_ATTRIBUTE_DATA attributes{};
-  if (!GetFileAttributesExW(dest.c_str(), GetFileExInfoStandard, &attributes) ||
-      attributes.nFileSizeLow < 512 * 1024) {
-    if (error) *error = "the downloaded bootstrapper looks truncated";
-    DeleteFileW(dest.c_str());
-    return false;
-  }
-
-  // /silent needs elevation; asking for "runas" is what makes the UAC prompt appear, and the user
-  // stays in charge of whether the runtime gets installed.
+  // Deliberately no download: the shell does not fetch an installer and run it with elevation. A
+  // program that quietly pulls an executable off the network and elevates it is a supply-chain risk
+  // for no gain here, and the runtime ships with every supported Windows. The page is opened, the
+  // user installs it, and the next start finds it.
   const HINSTANCE launched =
-      ShellExecuteW(nullptr, L"runas", dest.c_str(), L"/silent /install", nullptr, SW_SHOWNORMAL);
+      ShellExecuteW(nullptr, L"open", kBootstrapperUrl, nullptr, nullptr, SW_SHOWNORMAL);
   if (reinterpret_cast<INT_PTR>(launched) <= 32) {
-    if (error) *error = "starting the installer failed (ShellExecute " +
+    if (error) *error = "cannot open the download page (ShellExecute " +
                         std::to_string(reinterpret_cast<INT_PTR>(launched)) + ")";
     return false;
   }
-  return true;
+  if (error) *error = "the download page was opened; install the runtime and start the shell again";
+  return false;
 }
 
 }  // namespace slic3rw::webview2

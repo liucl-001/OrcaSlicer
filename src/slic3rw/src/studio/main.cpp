@@ -18,6 +18,7 @@
 #include <shellapi.h>
 
 #include <WebView2.h>
+#include <WebView2EnvironmentOptions.h>
 #include <wrl.h>
 
 #include <cstdio>
@@ -56,6 +57,20 @@ std::wstring g_capture_path;
  *  screen can be photographed on its own without a human at the keyboard. */
 std::wstring g_capture_stage;
 constexpr UINT_PTR kCaptureTimer = 1;
+/** Fires while a capture waits for the page to finish its first connect. A timer rather than a fixed
+ *  delay because the first answer on a cold service is seconds away and a warm one is milliseconds:
+ *  a fixed wait either photographs the loading state or wastes the difference. */
+constexpr UINT_PTR kReadyPollTimer = 2;
+constexpr int kReadyPollIntervalMs = 400;
+constexpr int kReadyPollAttempts = 60; // 24 s, then capture whatever is there
+/** True when the page has connected and its settings rows are drawn. Everything the capture wants to
+ *  show — preset names, the plate, the option tree — arrives before that text changes. */
+constexpr wchar_t kReadyProbe[] = L"(() => document.body && document.body.innerText.indexOf('\u5df2\u8fde\u63a5') >= 0 && document.body.innerText.indexOf('\u6b63\u5728\u8bfb\u53d6') < 0 ? 'ready' : 'wait')()";
+int g_ready_polls = 0;
+/** Set by --remote-debugging-port=<n>: lets a debugger drive the page through the DevTools protocol
+ *  inside this WebView2, which is the only runtime the page ever meets in production. A separate
+ *  browser is a different engine with different bugs. */
+int g_debug_port = 0;
 
 std::wstring ExeDirectory() {
   wchar_t path[MAX_PATH]{};
@@ -335,8 +350,20 @@ void CreateWebView(const std::wstring &url) {
   std::wstring user_data = EnvironmentVariable(L"LOCALAPPDATA");
   user_data += L"\\slic3rw\\studio\\WebView2";
 
+  // The DevTools protocol is opened only when asked for, and only for this run's profile: the port
+  // is a debugger's door into the page, not something to leave ajar in a shipped window.
+  ComPtr<ICoreWebView2EnvironmentOptions> options;
+  if (g_debug_port > 0) {
+    std::wstring arguments = L"--remote-debugging-port=" + std::to_wstring(g_debug_port);
+    ComPtr<CoreWebView2EnvironmentOptions> concrete = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+    if (concrete && SUCCEEDED(concrete->put_AdditionalBrowserArguments(arguments.c_str()))) {
+      options = concrete;
+      AppendLog("[devtools] port " + std::to_string(g_debug_port));
+    }
+  }
+
   const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
-      nullptr, user_data.c_str(), nullptr,
+      nullptr, user_data.c_str(), options.Get(),
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
           [url](HRESULT result, ICoreWebView2Environment *environment) -> HRESULT {
             if (FAILED(result) || !environment) {
@@ -416,7 +443,11 @@ void CreateWebView(const std::wstring &url) {
                                     AppendLog("[capture] stage " +
                                               std::string(g_capture_stage.begin(), g_capture_stage.end()));
                                   }
-                                  SetTimer(g_window, kCaptureTimer, 2500, nullptr);
+                                  // Wait for the page to say it is connected rather than for a
+                                  // fixed number of milliseconds: the first answer on a cold service
+                                  // is seconds away, and a fixed wait either photographs the loading
+                                  // screen or wastes the difference.
+                                  SetTimer(g_window, kReadyPollTimer, kReadyPollIntervalMs, nullptr);
                                 }
                                 return S_OK;
                               })
@@ -455,6 +486,29 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         if (!CapturePage(g_capture_path)) PostMessageW(window, WM_CLOSE, 0, 0);
         return 0;
       }
+      if (wparam == kReadyPollTimer) {
+        if (!g_webview) return 0;
+        if (++g_ready_polls > kReadyPollAttempts) {
+          KillTimer(window, kReadyPollTimer);
+          AppendLog("[capture] page still loading after the wait; capturing anyway");
+          SetTimer(window, kCaptureTimer, 500, nullptr);
+          return 0;
+        }
+        g_webview->ExecuteScript(
+            kReadyProbe,
+            Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                [](HRESULT error, LPCWSTR result) -> HRESULT {
+                  if (SUCCEEDED(error) && result && wcsstr(result, L"ready")) {
+                    KillTimer(g_window, kReadyPollTimer);
+                    AppendLog("[capture] page reports connected");
+                    // The frames the page asks the GPU for still land a little after the text changes.
+                    SetTimer(g_window, kCaptureTimer, 1200, nullptr);
+                  }
+                  return S_OK;
+                })
+                .Get());
+        return 0;
+      }
       break;
     case WM_DESTROY:
       g_webview.Reset();
@@ -483,7 +537,8 @@ void EnableDpiAwareness() {
 
 /** --url=<address> attaches to an already running service instead of starting one.
  *  --capture=<file> writes the page to a PNG once it has painted, then exits.
- *  --capture-stage=<tab> clicks that tab first, so each screen can be photographed on its own. */
+ *  --capture-stage=<tab> clicks that tab first, so each screen can be photographed on its own.
+ *  --remote-debugging-port=<n> opens the DevTools protocol on this WebView2 for a debugger. */
 void ParseCommandLine(std::wstring *url, std::wstring *capture) {
   int count = 0;
   LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -495,6 +550,8 @@ void ParseCommandLine(std::wstring *url, std::wstring *capture) {
       *capture = argument.substr(10);
     else if (argument.rfind(L"--capture-stage=", 0) == 0)
       g_capture_stage = argument.substr(16);
+    else if (argument.rfind(L"--remote-debugging-port=", 0) == 0)
+      g_debug_port = _wtoi(argument.substr(24).c_str());
   }
   if (arguments) LocalFree(arguments);
 }
@@ -510,11 +567,16 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
   }
 
   const slic3rw::webview2::Info runtime = slic3rw::webview2::Detect();
+  AppendLog("[runtime] installed=" + std::to_string(runtime.installed ? 1 : 0) + " source=" +
+            runtime.source + " version=" + std::string(runtime.version.begin(), runtime.version.end()));
   if (!runtime.usable()) {
+    // Nothing is downloaded here. The page is opened, the user installs the runtime, and the next
+    // start finds it — the shell never pulls an executable off the network on its own.
     std::wstring text =
         L"界面由 WebView2 渲染，但这台机器上没有可用的 WebView2 运行时。\n\n"
-        L"The UI is rendered by WebView2, which this machine does not have.\n\n"
-        L"是否现在安装？（会弹一次管理员授权）\nInstall it now? (one administrator prompt)";
+        L"打开下载页去安装吗？装好后重新打开本程序。\n\n"
+        L"The UI is rendered by WebView2, which this machine does not have. Open the download page? "
+        L"Install it, then start the shell again.";
     if (MessageBoxW(nullptr, text.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) != IDYES) {
       std::wstring where = L"可以从这里手动安装：\n";
       where += slic3rw::webview2::RuntimeDownloadUrl();
@@ -523,16 +585,10 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
       return 1;
     }
     std::string error;
-    if (!slic3rw::webview2::InstallRuntime(&error)) {
-      Message(L"安装 WebView2 运行时失败：" + std::wstring(error.begin(), error.end()));
-      CoUninitialize();
-      return 1;
-    }
-    if (!slic3rw::webview2::Detect().usable()) {
-      Message(L"安装程序已运行，但运行时仍不可用。装完之后重新打开本程序。");
-      CoUninitialize();
-      return 1;
-    }
+    slic3rw::webview2::InstallRuntime(&error);
+    Message(L"已打开下载页。装完 WebView2 运行时后重新打开本程序。", kTitle, MB_ICONINFORMATION);
+    CoUninitialize();
+    return 1;
   }
 
   WNDCLASSEXW window_class{sizeof(WNDCLASSEXW)};

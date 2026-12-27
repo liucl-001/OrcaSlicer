@@ -33,6 +33,15 @@
 #include <random>
 #include <string>
 
+// Defined in GUI_App.cpp. The GUI asks a person at the window for things a service cannot answer —
+// install this runtime, restore that crashed session — via modal dialogs; a windowless run says no
+// here, or every request waits behind a prompt nobody is looking at.
+namespace Slic3r {
+namespace GUI {
+extern bool g_windowless_run;
+}
+} // namespace Slic3r
+
 namespace {
 
 // Startup tracing. A windowed GUI process cannot rely on a console, so every
@@ -281,6 +290,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int)
         // Tell the service which thread is the GUI thread while we are still on
         // it; wxTheApp is not readable from the HTTP workers.
         slic3rw::SlicerService::note_gui_thread(app);
+        // No window, so no dialogs: skip the WebView2 runtime prompt and the crashed-session
+        // restore question the GUI asks at startup.
+        Slic3r::GUI::g_windowless_run = true;
         trace("winmain: entering wxEntry");
         const int rc = wxEntry(hInstance);
         trace(("winmain: wxEntry returned " + std::to_string(rc)).c_str());

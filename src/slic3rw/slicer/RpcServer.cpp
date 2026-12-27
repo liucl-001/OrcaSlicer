@@ -110,10 +110,11 @@ struct RpcServer::Impl
 
         res = http::response<http::string_body>{http::status::ok, req.version()};
         res.set(http::field::content_type, mime_for_extension(found->extension));
-        // Hashed asset names change with the build; index.html must not be cached or the browser
-        // keeps loading the previous bundle.
+        // Hashed asset names change with the build; index.html must never be reused, or the page keeps
+        // loading the previous bundle against a newer service. no-store rather than no-cache: the shell
+        // has no validator to revalidate against, so a cached copy would be served as-is.
         res.set(http::field::cache_control,
-                is_entry_document(fs::path(found->path).filename().string()) ? "no-cache"
+                is_entry_document(fs::path(found->path).filename().string()) ? "no-store"
                                                                             : "public, max-age=86400");
         res.body() = std::move(body);
         res.keep_alive(req.keep_alive());
@@ -218,6 +219,17 @@ struct RpcServer::Impl
                 http::response<http::string_body> file_res;
                 if (serve_static(target, req, file_res)) {
                     send(req, file_res, socket);
+                    if (!req.keep_alive())
+                        break;
+                    continue;
+                }
+                // A plain GET that matches nothing in the bundle is a missing file, not a missing
+                // token. Answering 401 there sends the reader looking for a credential problem that
+                // does not exist (a browser asking for /favicon.ico did exactly that).
+                if (req.method() == http::verb::get || req.method() == http::verb::head) {
+                    auto res = make_json(http::status::not_found, req.version(),
+                                         json{{"code", 404}, {"msg", "no such file: " + target}, {"data", json::object()}});
+                    send(req, res, socket);
                     if (!req.keep_alive())
                         break;
                     continue;

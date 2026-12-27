@@ -316,6 +316,10 @@ static const std::pair<unsigned int, unsigned int> THUMBNAIL_SIZE_3MF = { 512, 5
 namespace Slic3r {
 namespace GUI {
 
+// Defined in GUI_App.cpp. Set before wxEntry when the run is windowless (the slicing service), so
+// the paths that would put a dialog in front of a person standing at the window stay quiet.
+extern bool g_windowless_run;
+
 // A textured mesh is only worth routing through the import dialog when it actually carries
 // decoded image data; UV-only meshes have nothing to sample.
 static bool has_importable_texture(const Slic3r::TexturedMesh& textured_mesh)
@@ -19280,6 +19284,12 @@ int GUI::Plater::close_with_confirm(std::function<bool(bool)> second_check)
 //BBS: trigger a restore project event
 void Plater::trigger_restore_project(int skip_confirm)
 {
+    // The windowless run (the slicing service) starts every instance on an empty document: pulling a
+    // crashed session's plate back in would quietly change the next job, and the prompt that asks
+    // about it has no window to appear in.
+    if (Slic3r::GUI::g_windowless_run)
+        return;
+
     auto evt = new wxCommandEvent(EVT_RESTORE_PROJECT, this->GetId());
     evt->SetInt(skip_confirm);
     wxQueueEvent(this, evt);

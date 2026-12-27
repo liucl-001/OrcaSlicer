@@ -30,11 +30,14 @@ struct Info {
   bool usable() const { return installed && loader; }
 };
 
-/** Cheap enough to call at start-up: one loader API call, then the registry, then the install tree. */
+/** Cheap enough to call at start-up: one loader API call, then the registry, then the install trees.
+ *  The answer is computed once per process. */
 Info Detect();
 
-/** Download the Evergreen bootstrapper and run it. It needs the network and one UAC prompt. Returns
- *  false with a reason in `error` when the download or the launch failed. */
+/** Opens the official download page in the user's browser. Nothing is downloaded or run by this
+ *  program: the runtime ships with every supported Windows, and a self-elevating download would be a
+ *  supply-chain risk for no gain. Returns false with a reason in `error` — the caller asks the user to
+ *  install and start again. */
 bool InstallRuntime(std::string *error);
 
 /** The download URL, so a refusal can tell the user where to go instead. */

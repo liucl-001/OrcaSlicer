@@ -7,6 +7,8 @@
 add_library(slic3rw_slicer_service STATIC
     SlicerService.hpp
     SlicerService.cpp
+    GcodeThumbnail.hpp
+    GcodeThumbnail.cpp
     RpcServer.hpp
     RpcServer.cpp
     StaticPaths.hpp

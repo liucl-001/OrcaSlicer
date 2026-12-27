@@ -22,7 +22,8 @@
 
 namespace Slic3r {
 // Only ever held through a shared_ptr here, so a forward declaration is enough
-// and this header does not pull in the whole G-code processor.
+// and this header does not pull in the whole G-code processor. Spelled struct,
+// as upstream declares it: class and struct mangle differently.
 struct GCodeProcessorResult;
 } // namespace Slic3r
 
@@ -114,6 +115,8 @@ private:
     nlohmann::json object_duplicate(const nlohmann::json &p);
     nlohmann::json object_transform(const nlohmann::json &p);
     nlohmann::json object_arrange(const nlohmann::json &p);
+    /** Kicks off the arrange pass and publishes its result; the caller must be on the main thread. */
+    void           start_arrange();
     nlohmann::json object_info(const nlohmann::json &p);
     nlohmann::json object_mesh(const nlohmann::json &p);
     nlohmann::json preset_list(const nlohmann::json &p);
@@ -185,6 +188,11 @@ private:
     // Monotonic edit counter. It survives a commit or discard, which reset the shadow but must not
     // reuse a revision number: a client holding "rev 12" has to be able to tell that 12 is old.
     uint64_t         m_rev{0};
+    // A freshly started window has a plater whose plates are not yet the ones a "new project" makes:
+    // the first import then lands on a plate nobody selected. The first state request settles that,
+    // so every client — the page on start-up and a script's first call — sees the same document the
+    // GUI would show after File > New. Main thread only.
+    bool              m_document_settled{false};
     std::atomic<bool> m_cancel{false};
     std::thread       m_worker;
     uint64_t          m_job_seq{0};

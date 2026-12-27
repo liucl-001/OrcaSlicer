@@ -3,6 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- The page ships no icon; without this the browser asks for /favicon.ico on every load, and the
+         service answers 401 because that path is not part of the bundle. -->
+    <link rel="icon" href="data:," />
     <title>OrcaSlicer</title>
   </head>
   <body>

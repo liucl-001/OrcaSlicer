@@ -337,6 +337,8 @@ function filamentText(stats: GcodeStatistics): string {
 .thumb figcaption {
   font-size: 10px;
   color: #8b95a3;
+  /* "440×260" must not be clipped to "440×2". */
+  white-space: nowrap;
 }
 
 /* The G-code view's left column: the same controls, read top to bottom. */
@@ -374,6 +376,10 @@ function filamentText(stats: GcodeStatistics): string {
 
 .previewbar.column .thumb {
   margin-top: auto;
+  /* Stacked, so the size caption sits under the picture instead of being squeezed off the right
+     edge by it. */
+  flex-direction: column;
+  align-items: flex-start;
 }
 
 .previewbar.column .thumb img {
