@@ -261,6 +261,11 @@ json SlicerService::call(const std::string &method, const json &params)
     if (method == "object.duplicate")    return object_duplicate(p);
     if (method == "object.transform")    return object_transform(p);
     if (method == "object.arrange")      return object_arrange(p);
+    if (method == "object.add_instance") return object_add_instance(p);
+    if (method == "object.remove_instance") return object_remove_instance(p);
+    if (method == "object.orient")       return object_orient(p);
+    if (method == "object.split")        return object_split(p);
+    if (method == "object.layer_height") return object_layer_height(p);
     if (method == "object.info")         return object_info(p);
     if (method == "object.mesh")         return object_mesh(p);
     if (method == "object.set_filament") return object_set_filament(p);
@@ -396,11 +401,21 @@ json SlicerService::document_state(const json &)
         int  index   = 0;
         for (const Slic3r::ModelObject *object : plater->model().objects) {
             const Slic3r::BoundingBoxf3 box = object->bounding_box_exact();
+            // One object can sit on the plate several times. The page has to draw every copy, so each
+            // instance carries its placement: a translate and the Z rotation libslic3r stores.
+            json placements = json::array();
+            for (const Slic3r::ModelInstance *instance : object->instances)
+                placements.push_back(json{{"x", instance->get_offset().x()},
+                                          {"y", instance->get_offset().y()},
+                                          {"z", instance->get_offset().z()},
+                                          {"rotation", instance->get_rotation()},
+                                          {"scale", instance->get_scaling_factor()}});
             objects.push_back(json{
                 {"id", index++},
                 {"name", object->name},
                 {"volumes", object->volumes.size()},
                 {"instances", object->instances.size()},
+                {"placements", std::move(placements)},
                 {"bbox", bbox_to_json(box)},
             });
         }
@@ -629,6 +644,171 @@ json SlicerService::object_arrange(const json &p)
     });
 }
 
+json SlicerService::object_add_instance(const json &p)
+{
+    if (!p.contains("id") || !p.at("id").is_number_integer())
+        throw RpcError(-32602, "object.add_instance needs 'id'");
+    const int id    = p.at("id").get<int>();
+    const int count = p.value("count", 1);
+
+    return run_on_main([this, id, count]() -> json {
+        Slic3r::GUI::Plater *plater = require_plater();
+        if (id < 0 || (size_t) id >= plater->model().objects.size())
+            throw RpcError(-32002, "object " + std::to_string(id) + " does not exist");
+        if (count <= 0)
+            throw RpcError(-32602, "count has to be positive");
+
+        Slic3r::ModelObject *object = plater->model().objects[(size_t) id];
+        const size_t         before = object->instances.size();
+        for (int i = 0; i < count; ++i)
+            object->add_instance();
+        plater->update();
+        shadow_changed();
+        // A new instance lands on top of the first one; the arrange pass moves the copies into free
+        // space, which is what the wx button does as well.
+        start_arrange();
+        return json{{"id", id}, {"instances", (int) object->instances.size()},
+                    {"added", (int) (object->instances.size() - before)}, {"rev", m_shadow.rev}};
+    });
+}
+
+json SlicerService::object_remove_instance(const json &p)
+{
+    if (!p.contains("id") || !p.at("id").is_number_integer())
+        throw RpcError(-32602, "object.remove_instance needs 'id'");
+    const int id    = p.at("id").get<int>();
+    const int count = p.value("count", 1);
+
+    return run_on_main([this, id, count]() -> json {
+        Slic3r::GUI::Plater *plater = require_plater();
+        if (id < 0 || (size_t) id >= plater->model().objects.size())
+            throw RpcError(-32002, "object " + std::to_string(id) + " does not exist");
+        if (count <= 0)
+            throw RpcError(-32602, "count has to be positive");
+
+        // One instance always stays: an object with no instance is not on the plate at all, and the
+        // wx button is disabled in the same situation rather than deleting the last one.
+        Slic3r::ModelObject *object  = plater->model().objects[(size_t) id];
+        size_t               removed = 0;
+        while (removed < (size_t) count && object->instances.size() > 1) {
+            object->delete_instance(object->instances.size() - 1);
+            ++removed;
+        }
+        plater->update();
+        shadow_changed();
+        return json{{"id", id}, {"instances", (int) object->instances.size()},
+                    {"removed", (int) removed}, {"rev", m_shadow.rev}};
+    });
+}
+
+/** Splits one object, the two ways the wx canvas offers: into separate objects (one per part) and
+ *  into separate parts of the same object. Both are the upstream operations rather than a re-duction
+ *  here — a split that keeps painting and layer ranges correct is a model operation, not a service
+ *  one. */
+json SlicerService::object_split(const json &p)
+{
+    if (!p.contains("id") || !p.at("id").is_number_integer())
+        throw RpcError(-32602, "object.split needs 'id'");
+    const int         id   = p.at("id").get<int>();
+    const std::string mode = p.value("mode", std::string("objects"));
+
+    return run_on_main([this, id, mode]() -> json {
+        Slic3r::GUI::Plater *plater = require_plater();
+        if (id < 0 || (size_t) id >= plater->model().objects.size())
+            throw RpcError(-32002, "object " + std::to_string(id) + " does not exist");
+        const size_t before = plater->model().objects.size();
+
+        if (mode == "parts") {
+            Slic3r::ModelObject *object = plater->model().objects[(size_t) id];
+            if (object->volumes.empty() || !object->volumes.front()->is_splittable())
+                throw RpcError(-32005, "the object is one part and cannot be split into parts");
+            const Slic3r::PresetBundle *bundle = require_presets();
+            const size_t filament_count = std::max<size_t>(1, bundle->filaments.size());
+            const bool   keep_painting  = Slic3r::GUI::wxGetApp().app_config->get_bool("keep_painting");
+            for (Slic3r::ModelVolume *volume : object->volumes)
+                if (volume->is_splittable())
+                    volume->split(filament_count, keep_painting);
+        } else if (mode == "objects") {
+            // The upstream split refuses (with a box nobody can answer here) when there is only one
+            // part; the check up front turns that into a plain error for the caller.
+            Slic3r::ModelObject *object = plater->model().objects[(size_t) id];
+            if (object->volumes.size() < 2)
+                throw RpcError(-32005, "the object is one part and cannot be split into objects");
+            plater->split_object(id, true);
+        } else
+            throw RpcError(-32602, "mode has to be 'objects' or 'parts'");
+
+        plater->update();
+        shadow_changed();
+        return json{{"id", id}, {"mode", mode},
+                    {"objects", (int) plater->model().objects.size()},
+                    {"created", (int) plater->model().objects.size() - (int) before},
+                    {"rev", m_shadow.rev}};
+    });
+}
+
+/** Variable layer height, the part of the wx canvas that changes the layer height over a Z range of
+ *  one object. The canvas draws it by hand; the model keeps it as layer ranges, so a range is what
+ *  this call writes, in the same place the slicer reads it from. */
+json SlicerService::object_layer_height(const json &p)
+{
+    if (!p.contains("id") || !p.at("id").is_number_integer())
+        throw RpcError(-32602, "object.layer_height needs 'id'");
+    const int    id     = p.at("id").get<int>();
+    const double from   = p.value("from", 0.0);
+    const double to     = p.value("to", 0.0);
+    const double height = p.value("height", 0.0);
+    const bool   clear  = p.value("clear", false);
+    // Read-only form, so a panel can show the ranges without writing one: the same call answers both
+    // questions because they are about the same thing.
+    const bool   list   = p.value("list", false);
+
+    return run_on_main([this, id, from, to, height, clear, list]() -> json {
+        Slic3r::GUI::Plater *plater = require_plater();
+        if (id < 0 || (size_t) id >= plater->model().objects.size())
+            throw RpcError(-32002, "object " + std::to_string(id) + " does not exist");
+        Slic3r::ModelObject *object = plater->model().objects[(size_t) id];
+        if (!list) {
+            if (clear) {
+                object->layer_config_ranges.clear();
+            } else {
+                if (to <= from)
+                    throw RpcError(-32602, "'to' has to be above 'from'");
+                if (height <= 0.0)
+                    throw RpcError(-32602, "'height' has to be positive");
+                // One range, keyed by its Z span: the same shape the canvas produces, so the slicer
+                // treats a range set here and one set by hand identically.
+                object->layer_config_ranges[Slic3r::t_layer_height_range{from, to}].set("layer_height", height);
+            }
+            plater->update();
+            shadow_changed();
+        }
+
+        json ranges = json::array();
+        for (const auto &entry : object->layer_config_ranges)
+            ranges.push_back(json{{"from", entry.first.first}, {"to", entry.first.second},
+                                  {"height", entry.second.opt_float("layer_height")}});
+        return json{{"id", id}, {"ranges", std::move(ranges)}, {"rev", m_shadow.rev}};
+    });
+}
+
+json SlicerService::object_orient(const json &p)
+{
+    (void) p;
+    return run_on_main([this]() -> json {
+        Slic3r::GUI::Plater *plater = require_plater();
+        if (plater->model().objects.empty())
+            throw RpcError(-32003, "no object to orient");
+        if (!plater->get_ui_job_worker().is_idle())
+            throw RpcError(-32004, "another job is already running");
+
+        // Same shape as the arrange pass: a UI job on the worker, announced when it finishes.
+        plater->orient();
+        watch_ui_job("orient.done", "notice.oriented", "Orientation finished");
+        return json{{"started", true}};
+    });
+}
+
 /** Starts the arrange pass and watches for its end. Shared by the Arrange button and by an import
  *  that lands next to an existing model: both need the finished positions published, or the page
  *  keeps drawing the models where they were loaded. */
@@ -644,9 +824,19 @@ void SlicerService::start_arrange()
     });
 
     require_plater()->arrange();
+    watch_ui_job("arrange.done", "notice.arranged", "Arrangement finished");
+}
 
+/** Watches a UI job and announces its end.
+ *
+ *  The job runs on the UI worker and finalises in the main loop, so whoever started it returns at
+ *  once and the finished state — positions, orientations — has to be published afterwards. The
+ *  notification goes through the notice centre rather than the page that asked, because the job
+ *  finishes on its own schedule and the user may be looking somewhere else by then. */
+void SlicerService::watch_ui_job(const std::string &event, const std::string &notice_key, const std::string &notice_text)
+{
     std::weak_ptr<bool> alive = m_alive;
-    std::thread([this, alive]() {
+    std::thread([this, alive, event, notice_key, notice_text]() {
         while (!alive.expired()) {
             if (run_on_main([]() { return require_plater()->get_ui_job_worker().is_idle(); }))
                 break;
@@ -655,11 +845,9 @@ void SlicerService::start_arrange()
         if (alive.expired())
             return;
         run_on_main([]() { require_plater()->update(); });
-        this->emit("arrange.done", json{{"ok", true}});
-        // Arranging finishes on its own schedule, possibly after the page that asked has moved
-        // on. It reports through the notification centre so the message appears wherever the
-        // user happens to be looking, in their own language.
-        this->notice("success", "notice.arranged", "Arrangement finished");
+        this->emit(event, json{{"ok", true}});
+        if (!notice_key.empty())
+            this->notice("success", notice_key, notice_text);
     }).detach();
 }
 
@@ -908,35 +1096,39 @@ json SlicerService::object_mesh(const json &p)
             throw RpcError(-32002, "object " + std::to_string(id) + " does not exist");
         const Slic3r::ModelObject *object = plater->model().objects[(size_t) id];
 
-        // World coordinates, the same space supports.preview and layer.preview speak: the object's
-        // first instance matrix composed with each volume's own matrix. The viewport then draws the
-        // mesh where the slicer will print it, with no transform of its own to get wrong.
-        const Slic3r::Transform3d instance =
-            object->instances.empty() ? Slic3r::Transform3d(Slic3r::Matrix3d::Identity())
-                                      : object->instances.front()->get_matrix();
-
-        // Flat arrays, not arrays of triples: a TypedArray wants x,y,z,x,y,z and a face list wants
-        // a,b,c,a,b,c, so the caller can hand both straight to a buffer attribute without a loop in
-        // JS over every vertex of every part.
+        // World coordinates, the same space supports.preview and layer.preview speak: each instance's
+        // matrix composed with each volume's own matrix. The viewport then draws the mesh where the
+        // slicer will print it, with no transform of its own to get wrong. Every instance is expanded
+        // here rather than sent as a placement: one object often sits on the plate several times, and
+        // a page that only draws the first copy shows one part where the plate has three.
         json   vertices = json::array();
         json   indices  = json::array();
         size_t base     = 0;
-        for (const Slic3r::ModelVolume *volume : object->volumes) {
-            const Slic3r::TriangleMesh   &mesh   = volume->mesh();
-            const ::indexed_triangle_set &its    = mesh.its;
-            const Slic3r::Transform3d     matrix = instance * volume->get_matrix();
-            for (const Slic3r::Vec3f &vertex : its.vertices) {
-                const Slic3r::Vec3d world = matrix * vertex.cast<double>();
-                vertices.push_back(world.x());
-                vertices.push_back(world.y());
-                vertices.push_back(world.z());
+        std::vector<Slic3r::Transform3d> placements;
+        if (object->instances.empty())
+            placements.emplace_back(Slic3r::Matrix3d::Identity());
+        else
+            for (const Slic3r::ModelInstance *instance : object->instances)
+                placements.push_back(instance->get_matrix());
+
+        for (const Slic3r::Transform3d &placement : placements) {
+            for (const Slic3r::ModelVolume *volume : object->volumes) {
+                const Slic3r::TriangleMesh   &mesh   = volume->mesh();
+                const ::indexed_triangle_set &its    = mesh.its;
+                const Slic3r::Transform3d     matrix = placement * volume->get_matrix();
+                for (const Slic3r::Vec3f &vertex : its.vertices) {
+                    const Slic3r::Vec3d world = matrix * vertex.cast<double>();
+                    vertices.push_back(world.x());
+                    vertices.push_back(world.y());
+                    vertices.push_back(world.z());
+                }
+                for (const auto &face : its.indices) {
+                    indices.push_back((int) (face(0) + base));
+                    indices.push_back((int) (face(1) + base));
+                    indices.push_back((int) (face(2) + base));
+                }
+                base += its.vertices.size();
             }
-            for (const auto &face : its.indices) {
-                indices.push_back((int) (face(0) + base));
-                indices.push_back((int) (face(1) + base));
-                indices.push_back((int) (face(2) + base));
-            }
-            base += its.vertices.size();
         }
 
         // A painted or modified object has several volumes; the caller gets one buffer with all of

@@ -76,6 +76,9 @@ struct MsgDialog : DPIDialog
 	bool get_checkbox_state();
 	virtual void on_dpi_changed(const wxRect& suggested_rect);
 	void SetButtonLabel(wxWindowID btn_id, const wxString& label, bool set_focus = false);
+	// A windowless run (the slicer service) has nobody to click the box; it answers instead of
+	// entering the modal loop. See MsgDialog.cpp.
+	int ShowModal() override;
 	// Public wrapper around add_button — lets callers append custom-labelled choice buttons to an
 	// already-constructed dialog (used by the H2C rack hotend "Jump to the upgrade page" prompt).
 	// Purely additive; existing dialogs are unaffected.
@@ -108,6 +111,9 @@ protected:
     MsgButtonsHash  m_buttons;
 	CheckBox* m_checkbox_dsa{nullptr};
     wxString  m_forward_str;
+	// The button flags the dialog was asked with, kept so a windowless run can answer the way the
+	// buttons would have (see ShowModal).
+	long      m_style{wxOK};
 };
 
 

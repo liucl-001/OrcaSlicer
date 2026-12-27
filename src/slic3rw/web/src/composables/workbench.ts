@@ -424,6 +424,88 @@ export function useWorkbench() {
     })
   }
 
+  /** The instance buttons of the canvas toolbar act on the selected object, like the wx toolbar,
+   *  which greys them out when nothing is selected. */
+  function addInstance(count = 1) {
+    const id = selected.value
+    if (id === null) return
+    void run(async () => {
+      await shadowCall('object.add_instance', { id, count })
+      note(t('log.instances', { count }))
+    })
+  }
+
+  function removeInstance(count = 1) {
+    const id = selected.value
+    if (id === null) return
+    void run(async () => {
+      await shadowCall('object.remove_instance', { id, count })
+      note(t('log.instances', { count: -count }))
+    })
+  }
+
+  /** Lays the model flat: the orientation pass runs as a UI job and announces itself when done. */
+  function orient() {
+    void run(async () => {
+      await client.call('object.orient')
+      note(t('log.orienting'))
+    })
+  }
+
+  /** Splits the selected object the two ways the toolbar offers: into separate objects, or into
+   *  separate parts of the same object. Both write the document, so they go through the shadow. */
+  function split(mode: 'objects' | 'parts') {
+    const id = selected.value
+    if (id === null) return
+    void run(async () => {
+      await shadowCall('object.split', { id, mode })
+      note(t(mode === 'objects' ? 'log.splitObjects' : 'log.splitParts'))
+    })
+  }
+
+  /** The layer-height ranges of the selected object, as the service keeps them. Variable layer height
+   *  is a range list on one object, not a canvas mode: the slicing parameters panel shows the same
+   *  thing under the object's own settings. */
+  const layerRanges = ref<{ from: number; to: number; height: number }[]>([])
+
+  async function refreshLayerRanges() {
+    const id = selected.value
+    if (id === null) {
+      layerRanges.value = []
+      return
+    }
+    try {
+      const result = await client.call<{ ranges?: { from: number; to: number; height: number }[] }>(
+        'object.layer_height',
+        { id, clear: false, from: 0, to: 0, height: 0, list: true },
+      )
+      layerRanges.value = result.ranges ?? []
+    } catch {
+      layerRanges.value = []
+    }
+  }
+
+  function setLayerHeight(from: number, to: number, height: number) {
+    const id = selected.value
+    if (id === null) return
+    void run(async () => {
+      const result = await shadowCall('object.layer_height', { id, from, to, height })
+      const payload = result as { ranges?: { from: number; to: number; height: number }[] } | undefined
+      layerRanges.value = payload?.ranges ?? []
+      note(t('log.layerRange', { from, to, height }))
+    })
+  }
+
+  function clearLayerHeights() {
+    const id = selected.value
+    if (id === null) return
+    void run(async () => {
+      await shadowCall('object.layer_height', { id, clear: true })
+      layerRanges.value = []
+      note(t('log.layerCleared'))
+    })
+  }
+
   /** Picking a part on the canvas opens the object page, the way the wx plater switches its parameter
    *  panel to the selected object instead of leaving the global page up. */
   function selectObject(id: number | null) {
@@ -1021,6 +1103,14 @@ export function useWorkbench() {
     applyRotate,
     applyScale,
     arrange,
+    addInstance,
+    removeInstance,
+    orient,
+    split,
+    layerRanges,
+    refreshLayerRanges,
+    setLayerHeight,
+    clearLayerHeights,
     selectObject,
     menu,
     menuItems,

@@ -24,6 +24,7 @@ import Notifications from './components/Notifications.vue'
 import ContextMenu from './components/ContextMenu.vue'
 import DevicePage from './components/DevicePage.vue'
 import FileMenu from './components/FileMenu.vue'
+import LayerHeightPanel from './components/LayerHeightPanel.vue'
 import ObjectBar from './components/ObjectBar.vue'
 import PlateBar from './components/PlateBar.vue'
 import PreviewBar from './components/PreviewBar.vue'
@@ -50,6 +51,16 @@ const grid = ref(true)
 
 /** The log is a drawer, closed by default: a status line is enough until something goes wrong. */
 const logOpen = ref(false)
+
+/** Variable layer height edits one object, so the panel opens on the selection and reads its ranges
+ *  from the service rather than keeping a second copy of them here. */
+const layerHeightOpen = ref(false)
+
+function openLayerHeight() {
+  if (wb.selected.value === null) return
+  layerHeightOpen.value = true
+  void wb.refreshLayerRanges()
+}
 
 const lastLog = computed(() => wb.log.value[0] ?? null)
 
@@ -175,8 +186,22 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               :on-arrange="wb.arrange"
               :on-add-plate="wb.addPlate"
               :on-load="wb.loadModel"
+              :on-orient="wb.orient"
+              :on-more="() => wb.addInstance(1)"
+              :on-fewer="() => wb.removeInstance(1)"
+              :on-split-objects="() => wb.split('objects')"
+              :on-split-volumes="() => wb.split('parts')"
+              :on-layer-height="openLayerHeight"
+              :has-selection="wb.selected.value !== null"
               :gizmo="wb.gizmo.value"
               :on-gizmo="wb.setGizmo"
+            />
+            <LayerHeightPanel
+              v-if="!onPreview && layerHeightOpen && wb.selected.value !== null"
+              :ranges="wb.layerRanges.value"
+              :on-apply="wb.setLayerHeight"
+              :on-clear="wb.clearLayerHeights"
+              :on-close="() => (layerHeightOpen = false)"
             />
             <ObjectBar
               v-if="!onPreview && wb.selected.value !== null"

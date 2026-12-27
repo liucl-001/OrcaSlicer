@@ -117,8 +117,21 @@ private:
     nlohmann::json object_duplicate(const nlohmann::json &p);
     nlohmann::json object_transform(const nlohmann::json &p);
     nlohmann::json object_arrange(const nlohmann::json &p);
+    /** The instance tools of the canvas toolbar: one object, several copies of it on the plate. */
+    nlohmann::json object_add_instance(const nlohmann::json &p);
+    nlohmann::json object_remove_instance(const nlohmann::json &p);
+    /** Automatic orientation, the "lay it flat" button of the original toolbar. */
+    nlohmann::json object_orient(const nlohmann::json &p);
+    /** Splits one object into separate objects or into separate parts. */
+    nlohmann::json object_split(const nlohmann::json &p);
+    /** Variable layer height: writes or clears a layer-height range on one object. */
+    nlohmann::json object_layer_height(const nlohmann::json &p);
     /** Kicks off the arrange pass and publishes its result; the caller must be on the main thread. */
     void           start_arrange();
+    /** Watches a UI job the caller has just started and announces its end. The job runs on the worker
+     *  and finalises in the main loop, so the call that started it cannot wait for it. */
+    void           watch_ui_job(const std::string &event, const std::string &notice_key,
+                                const std::string &notice_text);
     nlohmann::json object_info(const nlohmann::json &p);
     nlohmann::json object_mesh(const nlohmann::json &p);
     nlohmann::json preset_list(const nlohmann::json &p);

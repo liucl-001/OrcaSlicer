@@ -10,6 +10,7 @@
 #include "slic3r/GUI/Widgets/StateColor.hpp"
 #include "slic3r/GUI/Widgets/Button.hpp"
 #include <string>
+#include <cstdio>
 #include <vector>
 #include <utility>
 #include <cstddef>
@@ -60,12 +61,32 @@
 namespace Slic3r {
 namespace GUI {
 
+// Set by the slicer service (src/slic3rw/slicer), which runs this GUI without a window: no user is
+// there to answer a modal box, so the box would never close and every call queued behind it would
+// hang. MsgDialog answers for it instead of entering the modal loop, and records on stderr what was
+// asked so the run can be inspected afterwards. Every dialog in the application goes through
+// MsgDialog::ShowModal, so this one override covers all of them.
+extern bool g_windowless_run;
+
+int MsgDialog::ShowModal()
+{
+    if (g_windowless_run) {
+        fprintf(stderr, "dialog (windowless, answered automatically): %s\n",
+                (const char *) GetTitle().utf8_str());
+        // A question defaults to "no": refusing an action is recoverable, doing it without the user
+        // actually agreeing is not. A mere notice has only one way out.
+        return (m_style & wxYES_NO) == wxYES_NO ? wxNO : wxOK;
+    }
+    return DPIDialog::ShowModal();
+}
+
 MsgDialog::MsgDialog(wxWindow *parent, const wxString &title, const wxString &headline, long style, wxBitmap bitmap, const wxString &forward_str)
 	: DPIDialog(parent ? parent : dynamic_cast<wxWindow*>(wxGetApp().mainframe), wxID_ANY, title, wxDefaultPosition, wxSize(360, -1),wxDEFAULT_DIALOG_STYLE)
 	, boldfont(wxGetApp().normal_font())
 	, content_sizer(new wxBoxSizer(wxVERTICAL))
     , btn_sizer(new wxBoxSizer(wxHORIZONTAL))
     , m_forward_str(forward_str)
+    , m_style(style)
 {
 	boldfont.SetWeight(wxFONTWEIGHT_BOLD);
     SetBackgroundColour(0xFFFFFF);

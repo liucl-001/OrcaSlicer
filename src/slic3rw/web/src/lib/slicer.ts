@@ -116,7 +116,15 @@ export interface BBox {
 export interface DocumentState {
   plates: number
   current_plate: number
-  objects: { id: number; name: string; volumes: number; instances: number; bbox: BBox }[]
+  objects: {
+    id: number
+    name: string
+    volumes: number
+    instances: number
+    /** Where each copy of the object sits on the plate: libslic3r's own instance placement. */
+    placements?: { x: number; y: number; z: number; rotation: number; scale: number }[]
+    bbox: BBox
+  }[]
   presets: { printer: string; process: string; filaments: string[] }
   project: string
 }

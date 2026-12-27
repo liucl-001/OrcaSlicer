@@ -24,6 +24,8 @@ interface Tool {
   key: string
   /** Method that has to exist before this button can do anything; empty when it already can. */
   needs?: string
+  /** Set when the tool acts on the selected object and has nothing to act on otherwise. */
+  needsSelection?: boolean
   run?: () => void
   /** Draws a divider before this tool, matching the separator in the original toolbar. */
   divider?: boolean
@@ -33,6 +35,14 @@ const props = defineProps<{
   onArrange: () => void
   onAddPlate: () => void
   onLoad: () => void
+  onOrient: () => void
+  onMore: () => void
+  onFewer: () => void
+  onSplitObjects: () => void
+  onSplitVolumes: () => void
+  onLayerHeight: () => void
+  /** The last three act on the selected object; the wx toolbar greys them out with nothing picked. */
+  hasSelection: boolean
   /** The manipulation handle set currently on the canvas; the matching button reads as pressed. */
   gizmo: GizmoMode
   onGizmo: (mode: GizmoMode) => void
@@ -51,13 +61,13 @@ const tools: Tool[] = [
   { name: 'scale', key: 'tool.scale', run: () => toggle('scale') },
   { name: 'add', key: 'tool.add', run: props.onLoad, divider: true },
   { name: 'addplate', key: 'tool.addplate', run: props.onAddPlate },
-  { name: 'orient', key: 'tool.orient', needs: 'object.orient' },
+  { name: 'orient', key: 'tool.orient', run: props.onOrient },
   { name: 'arrange', key: 'tool.arrange', run: props.onArrange },
-  { name: 'more', key: 'tool.more', needs: 'object.add_instance', divider: true },
-  { name: 'fewer', key: 'tool.fewer', needs: 'object.remove_instance' },
-  { name: 'splitobjects', key: 'tool.splitobjects', needs: 'object.split' },
-  { name: 'splitvolumes', key: 'tool.splitvolumes', needs: 'object.split' },
-  { name: 'layerheight', key: 'tool.layerheight', needs: 'layer.edit' },
+  { name: 'more', key: 'tool.more', run: props.onMore, needsSelection: true, divider: true },
+  { name: 'fewer', key: 'tool.fewer', run: props.onFewer, needsSelection: true },
+  { name: 'splitobjects', key: 'tool.splitobjects', run: props.onSplitObjects, needsSelection: true },
+  { name: 'splitvolumes', key: 'tool.splitvolumes', run: props.onSplitVolumes, needsSelection: true },
+  { name: 'layerheight', key: 'tool.layerheight', run: props.onLayerHeight, needsSelection: true },
 ]
 
 /** One entry per tool: stroke paths on a 16×16 grid, so every icon shares the same weight and
@@ -88,6 +98,12 @@ function tip(tool: Tool): string {
   const title = t(tool.key)
   return tool.needs ? t('tool.needs', { title, method: tool.needs }) : title
 }
+
+/** A tool that edits the selection is disabled while there is nothing selected, exactly the way the
+ *  wx toolbar greys those buttons out. */
+function disabled(tool: Tool): boolean {
+  return !tool.run || (tool.needsSelection === true && !props.hasSelection)
+}
 </script>
 
 <template>
@@ -97,7 +113,7 @@ function tip(tool: Tool): string {
       <button
         class="tool"
         :class="{ todo: !!tool.needs, active: gizmo === tool.name }"
-        :disabled="!tool.run"
+        :disabled="disabled(tool)"
         :title="tip(tool)"
         :aria-label="t(tool.key)"
         :aria-pressed="gizmo === tool.name"

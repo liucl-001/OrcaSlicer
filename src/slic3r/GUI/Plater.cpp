@@ -22491,6 +22491,10 @@ void Plater::center_selection()             { p->center_selection(); }
 void Plater::drop_selection()               { p->drop_selection(); }
 void Plater::mirror(Axis axis)              { p->mirror(axis); }
 void Plater::split_object(bool auto_drop)   { p->split_object(auto_drop); }
+// Declared in Plater.hpp but never defined upstream: the by-index split existed only as the priv
+// method, so any caller outside this file failed at link time. The service splits a given object id,
+// not whatever happens to be selected, so it needs this overload to exist.
+void Plater::split_object(int obj_idx, bool auto_drop) { p->split_object(obj_idx, auto_drop); }
 void Plater::split_volume()                 { p->split_volume(); }
 void Plater::optimize_rotation()
 {
