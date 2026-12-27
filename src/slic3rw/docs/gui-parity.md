@@ -23,13 +23,13 @@
 | --- | --- | --- | --- | --- |
 | 1 | 添加模型 | `toolbar_open.svg` | 有 | `object.add_file` |
 | 2 | 加盘 | `toolbar_add_plate.svg` | 有 | `plate.add` |
-| 3 | 自动摆正（orient） | `toolbar_orient.svg` | 缺 | 无接口；Plater::orient |
+| 3 | 自动摆正（orient） | `toolbar_orient.svg` | 有 | `object.orient`（Plater::orient，UI job，完成后发 `orient.done`） |
 | 4 | 自动排列（arrange，带菜单） | `toolbar_arrange.svg` | 半 | `object.arrange` 有，菜单（含"按对象/按盘"选项）没有 |
-| 5 | 增加实例 | `instance_add.svg` | 缺 | 需 `object.add_instance` |
-| 6 | 减少实例 | `instance_remove.svg` | 缺 | 需 `object.remove_instance` |
-| 7 | 拆成对象（split to objects） | `split_objects.svg` | 缺 | 需 `object.split` |
-| 8 | 拆成部件（split to parts） | `split_parts.svg` | 缺 | 需 `object.split`（parts 变体） |
-| 9 | 可变层高 | `toolbar_variable_layer_height.svg` | 缺 | 需 `layer.edit` + 层高数据回传 |
+| 5 | 增加实例 | `instance_add.svg` | 有 | `object.add_instance`，之后自动排列 |
+| 6 | 减少实例 | `instance_remove.svg` | 有 | `object.remove_instance`，至少留一个实例 |
+| 7 | 拆成对象（split to objects） | `split_objects.svg` | 有 | `object.split {mode:"objects"}`（Plater::split_object） |
+| 8 | 拆成部件（split to parts） | `split_parts.svg` | 有 | `object.split {mode:"parts"}`（ModelVolume::split） |
+| 9 | 可变层高 | `toolbar_variable_layer_height.svg` | 有 | `object.layer_height` 读写对象的层高区间；面板按 from/to/height 应用，画布上的拖条仍未做 |
 
 分隔线位置也照抄：1–4 与 5–9 之间有一条 separator（`GLCanvas3D.cpp:7727`）。
 
@@ -100,6 +100,6 @@
 | 预览图例分色 | 有 | `web/src/lib/roles.ts` + `PreviewBar.vue`，`toolpath.preview` 按角色分组，图例可开关 |
 | Preview 按角色着色 | 有 | `web/src/composables/workbench.ts:showToolpath` + `scene.ts:toolpathPaths` |
 | G-code 内嵌预览图 | 半 | `gcode.thumbnail` 能解析并显示；服务自己切出的 G-code 不带图，原因见 decisions.md D-016 |
-| 层页逐层参数 | 缺 | 等 `layer.edit`；工具条「层高」保持禁用 |
+| 层页逐层参数 | 缺 | 等 `layer.edit`；工具条的「可变层高」已可用（`object.layer_height` 写对象层高区间），层页本身仍未做 |
 
 | 界面语言（Preferences ▸ Language） | 有 | `web/src/lib/i18n.ts` + `web/src/locales/`（21 语言，由 `web/tools/gen-locales.mjs` 从上游 `.po` 生成）+ 顶栏语言下拉（`data-control="locale"`）；设置树的选项名/说明/分类由同一份 `.po` 字典翻译，见 D-018 |
