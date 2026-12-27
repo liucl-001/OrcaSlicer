@@ -7,8 +7,8 @@
 // service's own coordinates: no scaling, no re-centring, no second opinion about where a part is.
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
+import { ViewOrbit } from '../lib/view-orbit'
 import type { BBox, BedInfo, LayerPreview, MeshInfo, SeamPreview, SupportVolume, ToolpathPreview } from '../lib/slicer'
 import {
   bedOutline,
@@ -73,7 +73,7 @@ const host = ref<HTMLDivElement | null>(null)
 let renderer: THREE.WebGLRenderer | null = null
 let scene: THREE.Scene | null = null
 let camera: THREE.PerspectiveCamera | null = null
-let controls: OrbitControls | null = null
+let controls: ViewOrbit | null = null
 let frame = 0
 let frames = 0
 let lastError = ''
@@ -466,6 +466,10 @@ function onPointerDown(event: PointerEvent) {
   const grab = pointOnPlane(event.clientX, event.clientY, plane)
   if (!grab) return
   sliding = { mesh, plane, grab, moved: new THREE.Vector3() }
+  // The camera must not orbit while the part is being dragged: one press, one meaning. It is switched
+  // back on in finishSlide, and the pointerdown listener runs in the capture phase so the controls
+  // never see this press at all.
+  if (controls) controls.enabled = false
   // Capture the pointer: a release outside the canvas still arrives here. Without this the slide
   // never ends — the part keeps following the cursor and the orbit stays disabled, which is exactly
   // how "the camera stopped working and the model chases the mouse" happens.
@@ -499,6 +503,9 @@ function finishSlide(commit: boolean) {
   if (!sliding) return
   const moved = sliding.moved.clone()
   sliding = null
+  // The camera comes back on whatever the outcome: a slide that kept it off would leave the view
+  // undraggable until something else happened to enable it again.
+  if (controls) controls.enabled = true
   selectionGroup.position.set(0, 0, 0)
   pressed = null
   if (!commit) {
@@ -527,6 +534,17 @@ function onPointerUp(event: PointerEvent) {
     finishSlide(true)
     return
   }
+  if (event.button === 2) {
+    // The context menu is opened on release, not on the `contextmenu` event: that event fires the
+    // instant the button goes down on Windows, which covered the canvas with a menu before a right
+    // drag could pan it. A release that stayed put is a click and asks for the menu; one that moved
+    // was a pan and must not.
+    const start = rightPress
+    rightPress = null
+    if (!start || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return
+    emit('menu', { id: pick(event.clientX, event.clientY), x: event.clientX, y: event.clientY })
+    return
+  }
   if (event.button !== 0 || !pressed) return
   const moved = Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y)
   pressed = null
@@ -544,15 +562,11 @@ function onPointerCancel() {
   rightPress = null
 }
 
+/** Only suppresses the system menu. The app's own menu is opened on pointer release (see
+ *  onPointerUp), because this event arrives with the button press on Windows and would otherwise
+ *  pre-empt every right drag. */
 function onContextMenu(event: MouseEvent) {
   event.preventDefault()
-  // A right-drag is a pan; only a right-click that stayed put asks for the menu.
-  if (rightPress) {
-    const moved = Math.hypot(event.clientX - rightPress.x, event.clientY - rightPress.y)
-    rightPress = null
-    if (moved > 4) return
-  }
-  emit('menu', { id: pick(event.clientX, event.clientY), x: event.clientX, y: event.clientY })
 }
 
 function buildLayers(preview: LayerPreview | null, showTravel: boolean) {
@@ -721,8 +735,8 @@ function ensureGizmo() {
 
   gizmo.addEventListener('dragging-changed', (event) => {
     const dragging = (event as unknown as { value: boolean }).value
-    // The left button no longer orbits, so a handle drag never fights the camera and the controls
-    // can be left alone entirely.
+    // A handle drag owns the pointer for as long as it lasts; the view must not orbit underneath it.
+    if (controls) controls.enabled = !dragging
     if (dragging) beginDrag()
     else {
       finishDrag()
@@ -849,28 +863,19 @@ onMounted(() => {
   renderer.setPixelRatio(window.devicePixelRatio)
   host.value.appendChild(renderer.domElement)
 
-  controls = new OrbitControls(camera, renderer.domElement)
-  controls.enableDamping = true
-  controls.dampingFactor = 0.08
-  // Same button assignment as the wx canvas: the left button belongs to picking and dragging parts,
-  // the right button orbits and the middle one pans. Leaving the left button on orbit makes every
-  // drag a fight between the camera and the part under the pointer.
-  controls.mouseButtons = {
-    LEFT: null,
-    MIDDLE: THREE.MOUSE.PAN,
-    RIGHT: THREE.MOUSE.ROTATE,
-  }
+  controls = new ViewOrbit(camera, renderer.domElement)
+  // The buttons are the wx canvas's: the left one orbits, the right and middle ones pan, and
+  // dragging a picked part moves the part instead of the camera. A press that lands on a transform
+  // handle belongs to the handle. See lib/view-orbit.ts for why this is not three's OrbitControls.
+  controls.blockedByGizmo = () => gizmo?.axis != null
   ensureGizmo()
 
   // Pick and menu live on the host element: the canvas can be recreated by the renderer, the div
   // cannot, so the listeners never outlive what they are attached to.
   //
-  // `pointerdown` runs in the capture phase on purpose. OrbitControls listens on the canvas, which is
-  // a child of this host, so a bubbling listener here would run *after* the controls have already
-  // begun an orbit. Switching the controls off afterwards left them mid-gesture: their own pointerup
-  // then bailed out early because the controls were disabled, the orbit state was never cleared, and
-  // from then on the camera followed the bare mouse. Capturing first means the controls see the
-  // press while already disabled and never start an orbit at all.
+  // `pointerdown` runs in the capture phase on purpose. The view controls listen on the canvas, which
+  // is a child of this host, so a bubbling listener here would run *after* they had already begun an
+  // orbit and the press would both move the part and turn the camera.
   host.value.addEventListener('pointerdown', onPointerDown, true)
   host.value.addEventListener('pointermove', onPointerMove)
   host.value.addEventListener('pointerup', onPointerUp)

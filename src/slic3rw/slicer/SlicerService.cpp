@@ -609,7 +609,19 @@ json SlicerService::object_transform(const json &p)
 
         if (p.contains("translate") && p.at("translate").is_array() && p.at("translate").size() == 3) {
             const auto &t = p.at("translate");
-            object->translate(t[0].get<double>(), t[1].get<double>(), t[2].get<double>());
+            // Move the placement, not the mesh. Translating the object bakes the shift into the
+            // vertices, so `document.state` keeps reporting the old placement, a second drag starts
+            // from a drifted origin, and saving the project stores geometry that no longer matches
+            // the file it came from. The instance offset is the one number every client reads back.
+            if (object->instances.empty()) {
+                object->translate(t[0].get<double>(), t[1].get<double>(), t[2].get<double>());
+            } else {
+                Slic3r::ModelInstance *instance = object->instances.front();
+                const Slic3r::Vec3d    offset   = instance->get_offset();
+                instance->set_offset(Slic3r::Vec3d(offset.x() + t[0].get<double>(),
+                                                   offset.y() + t[1].get<double>(),
+                                                   offset.z() + t[2].get<double>()));
+            }
         }
         if (p.contains("scale") && p.at("scale").is_number())
             object->scale(p.at("scale").get<double>());
